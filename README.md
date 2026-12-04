@@ -61,8 +61,7 @@ On the client port 4222 only these Pods get in: the services whose Pod label `ap
 namespace gets in. Pods of other namespaces are not admitted, and the policy has no egress rule (the server opens no
 connection of its own). The server Pods carry `app.kubernetes.io/name: nats`, which the render shows.
 
-`audit` is in the list because its chart sets `NATS_URL` and it consumes all four streams, although it was
-not in the first list of services that connect.
+`audit` is in the list because its chart sets `NATS_URL` and it consumes all four streams.
 
 A NetworkPolicy does something only when the cluster runs a network policy engine; without one the object is ignored.
 The prod values switch it on anyway: it costs nothing without an engine and holds from the day one exists. Whether
