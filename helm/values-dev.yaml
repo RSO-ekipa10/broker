@@ -1,0 +1,8 @@
+# Local cluster: smaller claim and store.
+nats:
+  config:
+    jetstream:
+      fileStore:
+        pvc:
+          size: 1Gi
+        maxSize: 512Mi

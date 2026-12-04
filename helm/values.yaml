@@ -1,0 +1,118 @@
+# Defaults, also the prod sizes (values-dev.yaml and values-prod.yaml override them). No image of our own here, so the
+# pipeline passes no image values.
+#
+# Everything under "nats" is the values of the vendored official chart (`helm show values helm/charts/nats-2.15.2.tgz`
+# lists them all). Only values that differ from its defaults are set, each with its reason. Keys outside "nats" are
+# this chart's own.
+
+nats:
+  # Services connect to nats://nats:4222, whatever the release is called. The schema pins the name.
+  fullnameOverride: nats
+
+  config:
+    nats:
+      port: 4222
+
+    # Every publishing service creates its own file-backed stream (MARKETS, TRADING, TENANTS, PAYMENTS, 30 days
+    # retention by default) and durable consumers keep their positions here. Sizing: README, "Storage and memory".
+    jetstream:
+      enabled: true
+      fileStore:
+        enabled: true
+        dir: /data
+        pvc:
+          enabled: true
+          size: 2Gi
+          # storageClassName unset: the cluster default (AKS: managed-csi)
+        # Half the claim. At the limit publishes fail loudly and the services' outboxes keep the events; a full
+        # volume would stop the server instead.
+        maxSize: 1Gi
+      # No stream uses memory storage; the cap stops the server from reserving more.
+      memoryStore:
+        enabled: true
+        maxSize: 64Mi
+
+    # /healthz, /varz and /jsz on 8222; the probes need it. Reachable inside the cluster only.
+    monitor:
+      enabled: true
+      port: 8222
+
+    # One server: nothing else listens. These are the chart defaults, spelled out so the file shows it.
+    cluster:
+      enabled: false
+    leafnodes:
+      enabled: false
+    websocket:
+      enabled: false
+    mqtt:
+      enabled: false
+    gateway:
+      enabled: false
+
+  container:
+    # Same server version as the compose files of the services (nats:2.15.2-alpine); the digest pins the image.
+    image:
+      repository: nats
+      tag: 2.15.2-alpine
+      digest: sha256:afae2fdbe2e326c65e1246cb83b9d05d319188734f3bd577ac8072daae78a10f
+    # Measured: 5 MiB idle, 42 to 48 MiB with 80 000 stored messages (README, "Storage and memory"). The limit is
+    # a ceiling; GOMEMLIMIT sits below it so the Go runtime frees memory before the kernel kills the container.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 256Mi
+    env:
+      GOMEMLIMIT: 200MiB
+    # The server writes only to /data and an emptyDir pid file; its config is mounted read-only.
+    merge:
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+
+  podTemplate:
+    # A changed config rolls the pod (there is no reloader sidecar).
+    configChecksumAnnotation: true
+    # The image itself runs as root; fsGroup makes the claim writable for uid 1000.
+    merge:
+      spec:
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          fsGroup: 1000
+          seccompProfile:
+            type: RuntimeDefault
+
+  # One server: a reload saves nothing over a pod restart, and the sidecar is one more image to run and pin.
+  reloader:
+    enabled: false
+
+  # Nothing scrapes it yet.
+  promExporter:
+    enabled: false
+
+  # With one replica a budget either protects nothing (maxUnavailable 1) or blocks every node drain
+  # (minAvailable 1). README, "Why no PodDisruptionBudget".
+  podDisruptionBudget:
+    enabled: false
+
+  # The smoke test and ad hoc work start their own nats-box Pod.
+  natsBox:
+    enabled: false
+
+  # The chart's Service is a ClusterIP and the schema keeps it so. The monitor port is on it for in-cluster scrapes.
+  service:
+    ports:
+      nats:
+        enabled: true
+      monitor:
+        enabled: true
+
+# `helm test` after every deploy: writes to and reads from a scratch JetStream stream, then deletes it.
+smokeTest:
+  image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295

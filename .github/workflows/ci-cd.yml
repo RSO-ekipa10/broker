@@ -1,0 +1,68 @@
+# CI/CD of the broker. The steps live in the organization's shared workflow (RSO-ekipa10/.github,
+# service-ci-cd.yml, ADR-051); this file only says when it runs and with which settings. The broker has no code and no
+# image (official NATS chart plus a smoke test), so the shared workflow is called with build-image: false: no Node.js
+# steps, no image build or push, no image values for the chart. Rules the shared workflow does not know are in
+# chart-ci.yml.
+#   pull request   "pipeline / test": workflow lint, Helm 4, chart lint and schema check (dev and prod values),
+#                  prod local-address check
+#                  "chart-rules / test": workflow lint, NATS chart pinned and vendored, strict lint, manifests against
+#                  the Kubernetes schemas, rules of the broker (helm test hook included)
+#   push to main   the same checks; deploying is switched off (deploy: false below)
+#   manual run     redeploy or roll back to the chart of an earlier commit of main (input "sha"); inert while
+#                  deploy is false
+name: ci-cd
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Redeploy or roll back to the chart of this full commit SHA from main (empty = newest commit)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pull requests: a newer push cancels the older run. Main and manual runs from main share a group and never cancel
+  # a running one (killing "helm upgrade" leaves the release stuck); GitHub keeps one waiting run per group, so the
+  # newest commit wins. A manual run from another branch gets its own group and deploys nothing.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pipeline:
+    # Job id "pipeline" calling the job "test" gives the check name "pipeline / test", the one the branch ruleset
+    # requires.
+    # On push the job waits for "chart-rules" (nothing else guards a deploy against a broken broker rule). A pull
+    # request runs both and shows both results; a manual run skips "chart-rules", it only redeploys a commit main
+    # already checked. !cancelled() lets this job run when a needed job was skipped; the condition decides.
+    needs: chart-rules
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.chart-rules.result == 'success') }}
+    # The called workflow gets at most this; only its deploy job uses id-token.
+    permissions:
+      contents: read
+      id-token: write # Azure login with OIDC in the deploy job
+    # @main until the shared workflow has a release tag; then pin to that commit's SHA with the tag as a comment.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
+    with:
+      service: broker # also the Helm release name
+      build-image: false
+      deploy: false
+      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+      sha: ${{ inputs.sha }}
+    secrets:
+      # Named secrets, no "inherit". No Docker Hub token (nothing is pushed) and no app-env (no Secret needed).
+      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+  chart-rules:
+    # chart-ci.yml, job id "test": check "chart-rules / test".
+    if: github.event_name != 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/chart-ci.yml

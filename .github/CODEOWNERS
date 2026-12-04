@@ -1,0 +1,3 @@
+# Pipeline and chart changes decide what runs in prod, and the broker carries every event: the other member reviews.
+/.github/ @radov02 @DominikkMaximus
+/helm/ @radov02 @DominikkMaximus

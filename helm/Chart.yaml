@@ -1,6 +1,6 @@
 apiVersion: v2
 name: broker
-description: Message broker of Chance. NATS with JetStream on file storage, from the official NATS chart pinned as a dependency.
+description: Message broker of Chance. NATS with JetStream on file storage, from the official NATS chart pinned as a dependency, with a helm test smoke test.
 type: application
 # Bump version on every chart change. appVersion follows the NATS server version of the dependency.
 version: 0.1.0

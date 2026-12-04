@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Values of the broker chart",
+  "description": "Pins what the services rely on (Service name nats, port 4222, JetStream on file storage with a claim, no other listener, no ClusterIP override) and rejects unknown top-level keys. Keys under nats belong to the official NATS chart and are checked only where listed here.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "nats": {
+      "type": "object",
+      "properties": {
+        "fullnameOverride": {
+          "const": "nats",
+          "description": "Name of the Service; services connect to nats://nats:4222"
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "nats": {
+              "type": "object",
+              "properties": {
+                "port": { "const": 4222, "description": "Client port in the services' NATS_URL" }
+              }
+            },
+            "jetstream": {
+              "type": "object",
+              "properties": {
+                "enabled": { "const": true, "description": "Services create streams and durable consumers" },
+                "fileStore": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": { "const": true },
+                    "pvc": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": { "const": true, "description": "Without a claim the streams are lost on every restart" },
+                        "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
+                      }
+                    },
+                    "maxSize": {
+                      "type": "string",
+                      "pattern": "^[0-9]+(Mi|Gi)$",
+                      "description": "Format only; keep it below the claim size (README, \"Storage and memory\")"
+                    }
+                  }
+                },
+                "memoryStore": {
+                  "type": "object",
+                  "properties": {
+                    "maxSize": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
+                  }
+                }
+              }
+            },
+            "cluster": { "type": "object", "properties": { "enabled": { "const": false } } },
+            "leafnodes": { "type": "object", "properties": { "enabled": { "const": false } } },
+            "websocket": { "type": "object", "properties": { "enabled": { "const": false } } },
+            "mqtt": { "type": "object", "properties": { "enabled": { "const": false } } },
+            "gateway": { "type": "object", "properties": { "enabled": { "const": false } } }
+          }
+        },
+        "service": {
+          "type": "object",
+          "description": "A merge into the Service may not change its type from ClusterIP. A patch is not checked here; the pipeline rejects LoadBalancer and NodePort in the render.",
+          "properties": {
+            "merge": {
+              "type": "object",
+              "properties": {
+                "spec": {
+                  "type": "object",
+                  "properties": {
+                    "type": { "const": "ClusterIP" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "natsBox": {
+          "type": "object",
+          "properties": { "enabled": { "const": false, "description": "The smoke test starts its own nats-box Pod" } }
+        },
+        "reloader": { "type": "object" },
+        "promExporter": { "type": "object" },
+        "podDisruptionBudget": { "type": "object" },
+        "podTemplate": { "type": "object" },
+        "container": { "type": "object" }
+      }
+    },
+    "smokeTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "@sha256:[0-9a-f]{64}$",
+          "description": "nats-box image, pinned by digest"
+        }
+      },
+      "required": ["image"]
+    }
+  }
+}
