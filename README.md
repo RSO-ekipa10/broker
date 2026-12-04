@@ -2,7 +2,7 @@
 
 The message broker of **Chance**: one NATS server with JetStream (ADR-030). Services publish their business events to it
 (each publisher creates its own stream) and read each other's events from it. There is no code here. The repository is
-a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test and the checks around them.
+a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test, a compose file for local runs and the checks around them.
 
 ## What this repository holds
 
@@ -15,6 +15,7 @@ a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test a
 | [`helm/prod-local-allow.txt`](helm/prod-local-allow.txt) | Prod values that may hold a local address (the pipeline's address check) |
 | [`helm/templates/networkpolicy.yaml`](helm/templates/networkpolicy.yaml) | Who may connect |
 | [`helm/templates/tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml) | The `helm test` smoke test |
+| [`compose.yaml`](compose.yaml) | NATS with JetStream for local runs |
 | [`.github/`](.github/) | Pipeline (the shared workflow with `build-image: false`, plus the broker's own checks) and CODEOWNERS |
 
 ## What the chart deploys
@@ -133,6 +134,17 @@ until the broker is up their events wait in the outboxes and consumers log and r
 The "read by" column follows the services' READMEs and contracts; a service's own README is the authority. A stream that
 does not exist yet is created by its publisher on the first connection; a consumer of a missing stream logs and retries.
 
+## Run locally
+
+```bash
+docker compose up -d --wait      # nats://localhost:4222, monitoring at http://localhost:8222/healthz
+docker compose down -v           # stop and delete the stored streams
+```
+
+[`compose.yaml`](compose.yaml) runs the NATS version the services pin (`nats:2.15.2-alpine`), with JetStream on a
+volume, and publishes the client and monitoring ports on 127.0.0.1 only. Another NATS that publishes the same ports, such
+as a service's own compose file, clashes with it: start one or the other.
+
 ## Checks
 
 Run with Helm 4.3.1 and kubeconform 0.8.0:
@@ -194,9 +206,9 @@ Dependabot cannot update the dependency (a bump must also replace the packaged c
 `helm dependency update` does), so update it by hand when a new stable version appears. Find it in the repository index
 (`https://nats-io.github.io/k8s/helm/charts/index.yaml`, newest `nats` entry that is not a pre-release), set the exact
 version in `helm/Chart.yaml`, run `helm dependency update helm`, commit `helm/charts/` and `helm/Chart.lock`, raise
-`appVersion` and the chart `version`, and move the image digest and tag in `helm/values.yaml` to the server version of the
-new chart. Read the chart's `UPGRADING.md` in the archive first. The pipeline fails when the vendored chart does not match
-`Chart.yaml` or the lock.
+`appVersion` and the chart `version`, and move the image digest and tag in `helm/values.yaml` (and the compose file) to
+the server version of the new chart. Read the chart's `UPGRADING.md` in the archive first. The pipeline fails when the
+vendored chart does not match `Chart.yaml` or the lock.
 
 ## Follow-ups and open questions
 
