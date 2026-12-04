@@ -113,6 +113,20 @@ nats:
       monitor:
         enabled: true
 
+# Ingress to the NATS Pods: the client port only from the services that connect, the monitoring port only from this
+# namespace. Needs a network policy engine in the cluster; without one the object does nothing. Off here, on in prod.
+networkPolicy:
+  enabled: false
+  # The services that connect: the app.kubernetes.io/name label their charts put on their Pods (the chart name).
+  clientApps:
+    - markets
+    - trading
+    - market-maker
+    - market-data
+    - tenants
+    - payments
+    - audit
+
 # `helm test` after every deploy: writes to and reads from a scratch JetStream stream, then deletes it.
 smokeTest:
   image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295

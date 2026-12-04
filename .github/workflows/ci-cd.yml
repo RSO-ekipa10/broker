@@ -1,6 +1,6 @@
 # CI/CD of the broker. The steps live in the organization's shared workflow (RSO-ekipa10/.github,
 # service-ci-cd.yml, ADR-051); this file only says when it runs and with which settings. The broker has no code and no
-# image (official NATS chart plus a smoke test), so the shared workflow is called with build-image: false: no Node.js
+# image (official NATS chart, a NetworkPolicy and a smoke test), so the shared workflow is called with build-image: false: no Node.js
 # steps, no image build or push, no image values for the chart. Rules the shared workflow does not know are in
 # chart-ci.yml.
 #   pull request   "pipeline / test": workflow lint, Helm 4, chart lint and schema check (dev and prod values),

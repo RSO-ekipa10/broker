@@ -1,0 +1,28 @@
+# NATS with JetStream for local runs, published on this machine only. The server version is the one the services pin
+# and the one the chart runs (helm/values.yaml); the cluster's limits and security settings are not needed here.
+#
+#   docker compose up -d --wait     # nats://localhost:4222, monitoring at http://localhost:8222/healthz
+#   docker compose down -v          # stop and delete the stored streams
+#
+# Another NATS on this machine that publishes 127.0.0.1:4222 or 8222 (a compose file of a service, for one) clashes with
+# this one: start one or the other.
+name: broker
+
+services:
+  nats:
+    image: nats:2.15.2-alpine
+    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      # 200 once the server and JetStream are up; the chart's probes use the same path
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-server-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  nats-data:
