@@ -94,3 +94,5 @@ jobs:
             # without a hook `helm test` passes without testing anything
             grep -Eq 'helm\.sh/hook"?:[[:space:]]*"?test' "$file" || fail "$values: the chart has no helm test hook (templates/tests/)"
           done
+          # Prod admits the client port only to the services that connect.
+          grep -q -E '^kind: NetworkPolicy$' render-prod.yaml || fail "prod: no NetworkPolicy rendered"

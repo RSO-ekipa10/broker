@@ -2,7 +2,7 @@
 
 The message broker of **Chance**: one NATS server with JetStream (ADR-030). Services publish their business events to it
 (each publisher creates its own stream) and read each other's events from it. There is no code here. The repository is
-a Helm chart that wraps the official NATS chart, a smoke test and the checks around them.
+a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test and the checks around them.
 
 ## What this repository holds
 
@@ -13,15 +13,17 @@ a Helm chart that wraps the official NATS chart, a smoke test and the checks aro
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | Settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Rejects values that would break the contract with the services |
 | [`helm/prod-local-allow.txt`](helm/prod-local-allow.txt) | Prod values that may hold a local address (the pipeline's address check) |
+| [`helm/templates/networkpolicy.yaml`](helm/templates/networkpolicy.yaml) | Who may connect |
 | [`helm/templates/tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml) | The `helm test` smoke test |
 | [`.github/`](.github/) | Pipeline (the shared workflow with `build-image: false`, plus the broker's own checks) and CODEOWNERS |
 
 ## What the chart deploys
 
-`helm template` renders five objects: a ConfigMap (the server configuration), a **StatefulSet** with one replica and a
-2 GiB PersistentVolumeClaim for the streams, two **Services** (`nats`, a ClusterIP, and the headless `nats-headless` the
-StatefulSet needs) and the smoke-test Pod (created only by `helm test`). No Ingress, LoadBalancer, NodePort, always-on
-nats-box or metrics sidecar.
+`helm template` with the prod values renders six objects: a ConfigMap (the server configuration), a **StatefulSet** with
+one replica and a 2 GiB PersistentVolumeClaim for the streams, two **Services** (`nats`, a ClusterIP, and the headless
+`nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (created only by `helm test`). With
+the dev values the NetworkPolicy is left out (five objects). No Ingress, LoadBalancer, NodePort, always-on nats-box or
+metrics sidecar.
 
 ## The values in plain words
 
@@ -41,13 +43,29 @@ nats-box or metrics sidecar.
 | Security | user 1000 (the image itself runs as root), read-only root file system, no capabilities, no privilege escalation, default seccomp profile, no service account token | The server writes only to its volume and a pid file |
 | Images | server by digest (`nats:2.15.2-alpine`, the version of the services' compose files), nats-box 0.20.0 by tag and digest | A tag can move; a digest cannot |
 | PodDisruptionBudget | none | Below |
+| NetworkPolicy | off by default, **on in the prod values** | Below |
 
 ### Why no PodDisruptionBudget
 
 A PodDisruptionBudget limits how many pods of a set a voluntary disruption (a node drain, a cluster upgrade) may take
 down at once. With one replica there are two choices. `maxUnavailable: 1` (the NATS chart's default) allows evicting the
 one pod, so it protects nothing. `minAvailable: 1` forbids it, so every node drain and AKS upgrade hangs on the broker
-until someone deletes the budget. The chart turns it off. With three servers (follow-up 5) the budget comes back.
+until someone deletes the budget. The chart turns it off. With three servers (follow-up 6) the budget comes back.
+
+### The NetworkPolicy
+
+On the client port 4222 only these Pods get in: the services whose Pod label `app.kubernetes.io/name` is one of
+`markets`, `trading`, `market-maker`, `market-data`, `tenants`, `payments` and `audit` (their chart names; the list is
+`networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 every Pod of the
+namespace gets in. Pods of other namespaces are not admitted, and the policy has no egress rule (the server opens no
+connection of its own). The server Pods carry `app.kubernetes.io/name: nats`, which the render shows.
+
+`audit` is in the list because its chart sets `NATS_URL` and it consumes all four streams, although it was
+not in the first list of services that connect.
+
+A NetworkPolicy does something only when the cluster runs a network policy engine; without one the object is ignored.
+The prod values switch it on anyway: it costs nothing without an engine and holds from the day one exists. Whether
+`rso-cluster` has one is not known (follow-up 2).
 
 ## Storage and memory (the reasoning)
 
@@ -102,7 +120,7 @@ under the limit even when full.
 
 Every service reads **`NATS_URL=nats://nats:4222`** (already the default in each service chart's values) and connects
 from its Pod in the same namespace. There is no user name, no password and no TLS: the broker is reachable inside the
-cluster only. Services start without the broker (they connect on demand and retry), so the deploy order does not matter;
+cluster only, and the NetworkPolicy decides who. Services start without the broker (they connect on demand and retry), so the deploy order does not matter;
 until the broker is up their events wait in the outboxes and consumers log and retry.
 
 | Stream | Published by | Read by |
@@ -129,13 +147,13 @@ kubeconform -strict -summary -kubernetes-version 1.35.0 render-prod.yaml     # t
 The pull-request check `chart-rules / test` ([`chart-ci.yml`](.github/workflows/chart-ci.yml)) runs these, plus
 actionlint, a check that the NATS chart is one exact version and vendored, and the rules of the broker on both renders: a
 Service called `nats`, ClusterIP only (no LoadBalancer, NodePort or host port anywhere), JetStream file storage on a
-claim, one replica and a `helm test` hook.
+claim, one replica, a `helm test` hook, and a NetworkPolicy in the prod render.
 
 The runtime claims above (non-root, read-only root file system, `1Gi` and `64Mi` parsed by the server, health on the probe
 paths, the smoke-test script passing twice in a row and leaving no stream behind, the full-store behaviour) were checked
 by running the chart's image digest, configuration and security settings in Docker, and the smoke-test script in nats-box
 with its own restricted settings. Not run: anything in a cluster (Kubernetes' handling of `fsGroup` on the claim, the
-probes, `helm test` itself).
+probes, the NetworkPolicy, `helm test` itself).
 
 ## Deploy
 
@@ -188,18 +206,21 @@ new chart. Read the chart's `UPGRADING.md` in the archive first. The pipeline fa
    the service's `<service>-env`, and `NATS_URL` stays unchanged: market-data's README says the URL carries no user name
    or password, so each client would take them from two new settings. Not done because all seven services need a
    credential and a code change in their NATS connection, plus a Secret, its rotation and a coordinated rollout across
-   seven repositories, none of which this repository can do alone. Until then any Pod in the namespace can publish to any
-   stream, forged events included. **Open question:** accept that for the demo, or build the users after the first
-   end-to-end run?
-2. **Metrics.** The monitoring port serves `/varz` and `/jsz`; nothing scrapes them. When a metrics stack exists, turn on
+   seven repositories, none of which this repository can do alone. Until then the NetworkPolicy is the only control, and it
+   is weaker than a credential: a Pod admitted by label can publish to any stream, forged events included (whoever creates
+   a Pod sets its labels), and with no policy engine in the cluster there is no control at all. **Open question:** accept
+   that for the demo, or build the users after the first end-to-end run?
+2. **Does `rso-cluster` have a network policy engine?** It is chosen when a cluster is created. Check it when the broker is
+   first deployed; if there is none, this policy does nothing.
+3. **Metrics.** The monitoring port serves `/varz` and `/jsz`; nothing scrapes them. When a metrics stack exists, turn on
    the NATS chart's exporter (`nats.promExporter.enabled`, one more container).
-3. **One server is a single point of failure.** A pod restart (node upgrade, crash) is a short outage during which the
+4. **One server is a single point of failure.** A pod restart (node upgrade, crash) is a short outage during which the
    services keep working and their events wait in the outboxes. Losing the volume loses the streams and the consumer
    positions: the services create both again, market-data rebuilds from its own copy of the events (ADR-032), and the
    outboxes keep rows for as long as the streams keep messages (30 days by default), but a consumer without its own
    inbox history may see events again (every consumer deduplicates by event id). There is no backup of the claim; add
    one only if the demo needs it.
-4. **No TLS inside the cluster.** Fine for traffic that never leaves the cluster network; revisit together with the
+5. **No TLS inside the cluster.** Fine for traffic that never leaves the cluster network; revisit together with the
    users in follow-up 1.
-5. **A high-availability demo** (two nodes for one day) would need a three-server NATS cluster with replicated streams
+6. **A high-availability demo** (two nodes for one day) would need a three-server NATS cluster with replicated streams
    (`replicas: 3` in the services' stream settings, a code change) and the PodDisruptionBudget back. Not needed now.
