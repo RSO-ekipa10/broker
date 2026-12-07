@@ -1,82 +1,48 @@
-# Defaults, also the prod sizes (values-dev.yaml and values-prod.yaml override them). No image of our own here, so the
-# pipeline passes no image values.
+# Default values; they double as the prod sizing (values-dev.yaml shrinks them, values-prod.yaml only adds the
+# NetworkPolicy). The broker builds no image, so the pipeline passes none.
 #
-# Everything under "nats" is the values of the vendored official chart (`helm show values helm/charts/nats-2.15.2.tgz`
-# lists them all). Only values that differ from its defaults are set, each with its reason. Keys outside "nats" are
-# this chart's own.
+# Keys under "nats" belong to the vendored NATS chart (list them with `helm show values helm/charts/nats-2.15.2.tgz`);
+# only settings that deviate from its defaults appear, each with the reason. Everything else is this chart's own.
+
+# Image of the `helm test` Pod. It creates a scratch JetStream stream, reads a message back and removes the stream.
+smokeTest:
+  image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
+
+# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for the whole namespace.
+# Does nothing without a network policy engine in the cluster. Disabled by default, enabled by values-prod.yaml.
+networkPolicy:
+  enabled: false
+  # Value of the app.kubernetes.io/name label that each connecting service's chart sets on its Pods.
+  clientApps: [markets, trading, market-maker, market-data, tenants, payments, audit]
 
 nats:
-  # Services connect to nats://nats:4222, whatever the release is called. The schema pins the name.
+  # Fixed Service name: clients dial nats://nats:4222 regardless of the release name (the schema enforces it).
   fullnameOverride: nats
 
-  config:
-    nats:
-      port: 4222
-
-    # Every publishing service creates its own file-backed stream (MARKETS, TRADING, TENANTS, PAYMENTS, 30 days
-    # retention by default) and durable consumers keep their positions here. Sizing: README, "Storage and memory".
-    jetstream:
-      enabled: true
-      fileStore:
-        enabled: true
-        dir: /data
-        pvc:
-          enabled: true
-          size: 2Gi
-          # storageClassName unset: the cluster default (AKS: managed-csi)
-        # Half the claim. At the limit publishes fail loudly and the services' outboxes keep the events; a full
-        # volume would stop the server instead.
-        maxSize: 1Gi
-      # No stream uses memory storage; the cap stops the server from reserving more.
-      memoryStore:
-        enabled: true
-        maxSize: 64Mi
-
-    # /healthz, /varz and /jsz on 8222; the probes need it. Reachable inside the cluster only.
-    monitor:
-      enabled: true
-      port: 8222
-
-    # One server: nothing else listens. These are the chart defaults, spelled out so the file shows it.
-    cluster:
-      enabled: false
-    leafnodes:
-      enabled: false
-    websocket:
-      enabled: false
-    mqtt:
-      enabled: false
-    gateway:
-      enabled: false
-
   container:
-    # Same server version as the compose files of the services (nats:2.15.2-alpine); the digest pins the image.
+    # Server version matches the services' compose files (nats:2.15.2-alpine); the digest pins the exact image.
     image:
       repository: nats
       tag: 2.15.2-alpine
       digest: sha256:afae2fdbe2e326c65e1246cb83b9d05d319188734f3bd577ac8072daae78a10f
-    # Measured: 5 MiB idle, 42 to 48 MiB with 80 000 stored messages (README, "Storage and memory"). The limit is
-    # a ceiling; GOMEMLIMIT sits below it so the Go runtime frees memory before the kernel kills the container.
+    # Measured: about 5 MiB idle, 42-48 MiB holding 80 000 messages (README, "Storage and memory"). The limit is a
+    # ceiling; GOMEMLIMIT sits under it so the Go runtime returns memory before the kernel OOM-kills the container.
     resources:
-      requests:
-        cpu: 50m
-        memory: 96Mi
-      limits:
-        memory: 256Mi
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {memory: 256Mi}
     env:
       GOMEMLIMIT: 200MiB
-    # The server writes only to /data and an emptyDir pid file; its config is mounted read-only.
+    # Writes go to /data and an emptyDir pid file only; the config is mounted read-only.
     merge:
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
+        capabilities: {drop: [ALL]}
 
   podTemplate:
-    # A changed config rolls the pod (there is no reloader sidecar).
+    # No reloader sidecar, so a changed config has to roll the pod.
     configChecksumAnnotation: true
-    # The image itself runs as root; fsGroup makes the claim writable for uid 1000.
+    # The image runs as root by default; fsGroup makes the volume writable for uid 1000.
     merge:
       spec:
         automountServiceAccountToken: false
@@ -85,48 +51,53 @@ nats:
           runAsUser: 1000
           runAsGroup: 1000
           fsGroup: 1000
-          seccompProfile:
-            type: RuntimeDefault
+          seccompProfile: {type: RuntimeDefault}
 
-  # One server: a reload saves nothing over a pod restart, and the sidecar is one more image to run and pin.
-  reloader:
-    enabled: false
+  config:
+    nats: {port: 4222}
 
-  # Nothing scrapes it yet.
-  promExporter:
-    enabled: false
+    # Each publishing service owns a file-backed stream (MARKETS, TRADING, TENANTS, PAYMENTS; 30 days retention by
+    # default) and durable consumers keep their offsets here. Sizing: README, "Storage and memory".
+    jetstream:
+      enabled: true
+      fileStore:
+        enabled: true
+        dir: /data
+        # Half of the claim: at the cap publishes fail loudly and the services' outboxes retain the events, whereas
+        # a full volume would take the server down.
+        maxSize: 1Gi
+        pvc:
+          enabled: true
+          size: 2Gi
+          # no storageClassName: the cluster default applies (AKS: managed-csi)
+      # No stream uses memory storage; the cap stops the server from reserving more.
+      memoryStore: {enabled: true, maxSize: 64Mi}
 
-  # With one replica a budget either protects nothing (maxUnavailable 1) or blocks every node drain
-  # (minAvailable 1). README, "Why no PodDisruptionBudget".
-  podDisruptionBudget:
-    enabled: false
+    # Serves /healthz, /varz and /jsz on 8222 for the probes; reachable inside the cluster only.
+    monitor: {enabled: true, port: 8222}
 
-  # The smoke test and ad hoc work start their own nats-box Pod.
-  natsBox:
-    enabled: false
+    # Single server, so no other listener. These match the chart defaults and are listed to make that visible.
+    cluster: {enabled: false}
+    gateway: {enabled: false}
+    leafnodes: {enabled: false}
+    mqtt: {enabled: false}
+    websocket: {enabled: false}
 
-  # The chart's Service is a ClusterIP and the schema keeps it so. The monitor port is on it for in-cluster scrapes.
+  # ClusterIP Service (the schema keeps it that way); the monitor port is exposed on it for scrapes in the cluster.
   service:
     ports:
-      nats:
-        enabled: true
-      monitor:
-        enabled: true
+      monitor: {enabled: true}
+      nats: {enabled: true}
 
-# Ingress to the NATS Pods: the client port only from the services that connect, the monitoring port only from this
-# namespace. Needs a network policy engine in the cluster; without one the object does nothing. Off here, on in prod.
-networkPolicy:
-  enabled: false
-  # The services that connect: the app.kubernetes.io/name label their charts put on their Pods (the chart name).
-  clientApps:
-    - markets
-    - trading
-    - market-maker
-    - market-data
-    - tenants
-    - payments
-    - audit
+  # A single server gains nothing from a config reload over a pod restart, and the sidecar is one more image to pin.
+  reloader: {enabled: false}
 
-# `helm test` after every deploy: writes to and reads from a scratch JetStream stream, then deletes it.
-smokeTest:
-  image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
+  # No scraper exists yet.
+  promExporter: {enabled: false}
+
+  # With one replica a budget protects nothing (maxUnavailable 1) or blocks every node drain (minAvailable 1);
+  # README, "Why no PodDisruptionBudget".
+  podDisruptionBudget: {enabled: false}
+
+  # The smoke test and ad hoc debugging start their own nats-box Pod.
+  natsBox: {enabled: false}

@@ -1,89 +1,30 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "title": "Values of the broker chart",
-  "description": "Pins what the services rely on (Service name nats, port 4222, JetStream on file storage with a claim, no other listener, no ClusterIP override) and rejects unknown top-level keys. Keys under nats belong to the official NATS chart and are checked only where listed here.",
+  "title": "broker chart values",
+  "description": "Fixes what the services depend on: Service name nats, client port 4222, JetStream on file storage backed by a claim, no further listeners, a ClusterIP Service. Unknown top-level keys are rejected. Keys under nats belong to the official NATS chart and are validated only where listed here.",
   "type": "object",
   "additionalProperties": false,
-  "properties": {
-    "nats": {
+  "definitions": {
+    "storageSize": {
+      "type": "string",
+      "pattern": "^[0-9]+(Mi|Gi)$"
+    },
+    "disabled": {
       "type": "object",
+      "properties": { "enabled": { "const": false } }
+    }
+  },
+  "properties": {
+    "smokeTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
       "properties": {
-        "fullnameOverride": {
-          "const": "nats",
-          "description": "Name of the Service; services connect to nats://nats:4222"
-        },
-        "config": {
-          "type": "object",
-          "properties": {
-            "nats": {
-              "type": "object",
-              "properties": {
-                "port": { "const": 4222, "description": "Client port in the services' NATS_URL" }
-              }
-            },
-            "jetstream": {
-              "type": "object",
-              "properties": {
-                "enabled": { "const": true, "description": "Services create streams and durable consumers" },
-                "fileStore": {
-                  "type": "object",
-                  "properties": {
-                    "enabled": { "const": true },
-                    "pvc": {
-                      "type": "object",
-                      "properties": {
-                        "enabled": { "const": true, "description": "Without a claim the streams are lost on every restart" },
-                        "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
-                      }
-                    },
-                    "maxSize": {
-                      "type": "string",
-                      "pattern": "^[0-9]+(Mi|Gi)$",
-                      "description": "Format only; keep it below the claim size (README, \"Storage and memory\")"
-                    }
-                  }
-                },
-                "memoryStore": {
-                  "type": "object",
-                  "properties": {
-                    "maxSize": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
-                  }
-                }
-              }
-            },
-            "cluster": { "type": "object", "properties": { "enabled": { "const": false } } },
-            "leafnodes": { "type": "object", "properties": { "enabled": { "const": false } } },
-            "websocket": { "type": "object", "properties": { "enabled": { "const": false } } },
-            "mqtt": { "type": "object", "properties": { "enabled": { "const": false } } },
-            "gateway": { "type": "object", "properties": { "enabled": { "const": false } } }
-          }
-        },
-        "service": {
-          "type": "object",
-          "description": "A merge into the Service may not change its type from ClusterIP. A patch is not checked here; the pipeline rejects LoadBalancer and NodePort in the render.",
-          "properties": {
-            "merge": {
-              "type": "object",
-              "properties": {
-                "spec": {
-                  "type": "object",
-                  "properties": {
-                    "type": { "const": "ClusterIP" }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "natsBox": {
-          "type": "object",
-          "properties": { "enabled": { "const": false, "description": "The smoke test starts its own nats-box Pod" } }
-        },
-        "reloader": { "type": "object" },
-        "promExporter": { "type": "object" },
-        "podDisruptionBudget": { "type": "object" },
-        "podTemplate": { "type": "object" },
-        "container": { "type": "object" }
+        "image": {
+          "type": "string",
+          "pattern": "@sha256:[0-9a-f]{64}$",
+          "description": "nats-box image, referenced by digest"
+        }
       }
     },
     "networkPolicy": {
@@ -92,25 +33,91 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "clientApps": {
+          "description": "app.kubernetes.io/name values of the services allowed on the client port (DNS labels)",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
-          "description": "app.kubernetes.io/name of the services admitted to the client port (a DNS label)"
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }
         }
       }
     },
-    "smokeTest": {
+    "nats": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "image": {
-          "type": "string",
-          "pattern": "@sha256:[0-9a-f]{64}$",
-          "description": "nats-box image, pinned by digest"
-        }
-      },
-      "required": ["image"]
+        "fullnameOverride": {
+          "description": "Name of the Service; services dial nats://nats:4222",
+          "const": "nats"
+        },
+        "natsBox": {
+          "type": "object",
+          "properties": {
+            "enabled": { "description": "The smoke test brings its own nats-box Pod", "const": false }
+          }
+        },
+        "service": {
+          "description": "A merge into the Service must not change its type from ClusterIP. A patch is not checked here; the pipeline rejects LoadBalancer and NodePort in the rendered output.",
+          "type": "object",
+          "properties": {
+            "merge": {
+              "type": "object",
+              "properties": {
+                "spec": {
+                  "type": "object",
+                  "properties": { "type": { "const": "ClusterIP" } }
+                }
+              }
+            }
+          }
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "nats": {
+              "type": "object",
+              "properties": {
+                "port": { "description": "Client port in the services' NATS_URL", "const": 4222 }
+              }
+            },
+            "jetstream": {
+              "type": "object",
+              "properties": {
+                "enabled": { "description": "Services create their streams and durable consumers", "const": true },
+                "memoryStore": {
+                  "type": "object",
+                  "properties": { "maxSize": { "$ref": "#/definitions/storageSize" } }
+                },
+                "fileStore": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": { "const": true },
+                    "maxSize": {
+                      "allOf": [{ "$ref": "#/definitions/storageSize" }],
+                      "description": "Format check only; keep it under the claim size (README, \"Storage and memory\")"
+                    },
+                    "pvc": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": { "description": "Without a claim every restart loses the streams", "const": true },
+                        "size": { "$ref": "#/definitions/storageSize" }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "cluster": { "$ref": "#/definitions/disabled" },
+            "gateway": { "$ref": "#/definitions/disabled" },
+            "leafnodes": { "$ref": "#/definitions/disabled" },
+            "mqtt": { "$ref": "#/definitions/disabled" },
+            "websocket": { "$ref": "#/definitions/disabled" }
+          }
+        },
+        "container": { "type": "object" },
+        "podTemplate": { "type": "object" },
+        "podDisruptionBudget": { "type": "object" },
+        "promExporter": { "type": "object" },
+        "reloader": { "type": "object" }
+      }
     }
   }
 }

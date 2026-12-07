@@ -1,39 +1,43 @@
+{{- /*
+  Ingress only (the server dials nothing out). Two rules:
+    monitoring port  any Pod in the policy's namespace
+    client port      the services in networkPolicy.clientApps, matched on their Pods' app.kubernetes.io/name label,
+                     plus this release's smoke-test Pod
+  Peers are selected inside the policy's own namespace, so services elsewhere are not admitted. Takes effect only
+  where the cluster runs a network policy engine.
+*/ -}}
 {{- if .Values.networkPolicy.enabled }}
-# Ingress to the NATS Pods, per port:
-#   client port      only the services in networkPolicy.clientApps (matched on the app.kubernetes.io/name label of
-#                    their Pods) and this release's smoke-test Pod
-#   monitoring port  every Pod of this namespace
-# The sources are Pods of the policy's own namespace, so a service in another namespace is not admitted. Ingress only:
-# the server opens no connection of its own. Enforced only by a cluster with a network policy engine.
+{{- $ports := .Values.nats.config }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "broker.natsName" . }}
-  labels:
-    {{- include "broker.labels" . | nindent 4 }}
+  labels: {{- include "broker.labels" . | nindent 4 }}
 spec:
+  policyTypes:
+    - Ingress
   podSelector:
-    matchLabels:
-      {{- include "broker.natsSelectorLabels" . | nindent 6 }}
-  policyTypes: ["Ingress"]
+    matchLabels: {{- include "broker.natsSelectorLabels" . | nindent 6 }}
   ingress:
-    - from:
+    - ports:
+        - protocol: TCP
+          port: {{ $ports.monitor.port }}
+      from:
+        - podSelector: {}
+    - ports:
+        - protocol: TCP
+          port: {{ $ports.nats.port }}
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: smoke-test
         - podSelector:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
                 values:
-                  {{- toYaml .Values.networkPolicy.clientApps | nindent 18 }}
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: smoke-test
-      ports:
-        - port: {{ .Values.nats.config.nats.port }}
-          protocol: TCP
-    - from:
-        - podSelector: {}
-      ports:
-        - port: {{ .Values.nats.config.monitor.port }}
-          protocol: TCP
+                {{- range .Values.networkPolicy.clientApps }}
+                  - {{ . | quote }}
+                {{- end }}
 {{- end }}

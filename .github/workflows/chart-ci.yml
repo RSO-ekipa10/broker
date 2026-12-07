@@ -1,42 +1,37 @@
-# Checks only the broker needs, next to the shared service pipeline that ci-cd.yml calls: workflow lint, the NATS
-# chart pinned to one exact version and vendored, strict chart lint, the rendered manifests against the schemas of the
-# cluster's Kubernetes version, and the rules the services rely on. Nothing here deploys.
+# Broker-only checks that run beside the shared service pipeline called from ci-cd.yml: workflow lint, the NATS chart
+# pinned to one exact, vendored version, strict chart lint, the rendered manifests validated against the schemas of
+# the cluster's Kubernetes version, and the rules the services rely on. Nothing here deploys.
 #
-# Called from ci-cd.yml as job "chart-rules", so the check is "chart-rules / test". The job id "test" is part of that
-# name; rename it only together with the branch ruleset.
+# ci-cd.yml calls it as job "chart-rules", which makes the check "chart-rules / test". The job id "test" is part of
+# that name; rename it only together with the branch ruleset.
 #
-# Actions are pinned to full commit SHAs (same as the shared workflow). Tool versions in "env" are bumped by hand.
+# Actions are pinned to full commit SHAs, as in the shared workflow. Tool versions under "env" are bumped by hand.
 name: chart-ci
 
-on:
-  workflow_call:
+on: workflow_call
 
 permissions:
   contents: read
 
+env:
+  NAMESPACE: prod
+  KUBERNETES_VERSION: 1.35.0 # minor version of the cluster
+  HELM_VERSION: v4.3.1 # Helm 4 (ADR-047), same as the shared workflow
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
 defaults:
   run:
-    # explicit bash turns on pipefail
-    shell: bash
-
-env:
-  HELM_VERSION: v4.3.1 # Helm 4 (ADR-047), as in the shared workflow
-  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
-  KUBERNETES_VERSION: 1.35.0 # minor version of the cluster
-  NAMESPACE: prod
+    shell: bash # the explicit shell enables pipefail
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
     timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Workflow lint (actionlint, includes shellcheck)
-        run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
 
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
@@ -44,55 +39,78 @@ jobs:
 
       - name: Helm is version 4
         run: |
-          helm version --short
-          [[ "$(helm version --short)" == v4.* ]] || { echo "::error::expected Helm 4 ($HELM_VERSION)"; exit 1; }
+          installed=$(helm version --short)
+          echo "$installed"
+          case "$installed" in
+            v4.*) ;;
+            *) echo "::error::expected Helm 4 ($HELM_VERSION), found $installed"; exit 1 ;;
+          esac
+
+      - name: Workflow lint (actionlint, includes shellcheck)
+        run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
 
       - name: NATS chart is one exact version and vendored
         run: |
-          # digits and dots only: any range (^2.15, ~2.15, >=2, 2.x, *) fails
-          if grep -E '^[[:space:]]+version:[[:space:]]*"?[^0-9[:space:]]|^[[:space:]]+version:[[:space:]]*"?[0-9.]*[^0-9."[:space:]]' helm/Chart.yaml; then
-            echo "::error::helm/Chart.yaml: the dependency version must be exact, not a range"; exit 1
-          fi
-          # "ok" means helm/charts/ holds the archive Chart.yaml asks for; otherwise run `helm dependency update helm`
-          # and commit helm/charts/ and helm/Chart.lock
-          helm dependency list helm | tee deps.txt
-          [[ "$(grep -c -E '[[:space:]]ok[[:space:]]*$' deps.txt)" == "1" ]] || { echo "::error::the NATS chart is not vendored in helm/charts/ or does not match Chart.yaml"; exit 1; }
-          pinned=$(grep -A2 -E '^[[:space:]]*-[[:space:]]*name:[[:space:]]*nats' helm/Chart.yaml | grep -E 'version:' | head -n 1 | tr -d ' "' | cut -d: -f2)
-          locked=$(grep -A3 -E '^-[[:space:]]*name:[[:space:]]*nats' helm/Chart.lock | grep -E 'version:' | head -n 1 | tr -d ' "' | cut -d: -f2)
-          [[ -n "$pinned" && "$pinned" == "$locked" ]] || { echo "::error::Chart.yaml pins '$pinned' but Chart.lock has '$locked'"; exit 1; }
+          # `helm dependency list` prints the version exactly as Chart.yaml spells it, so a range (^2.15, ~2.15,
+          # >=2, 2.x, *) fails the pattern. STATUS "ok" means helm/charts/ holds the archive Chart.yaml asks for;
+          # otherwise run `helm dependency update helm` and commit helm/charts/ and helm/Chart.lock.
+          helm dependency list helm
+          mapfile -t rows < <(helm dependency list helm | tail -n +2 | grep -v '^[[:space:]]*$')
+          [[ ${#rows[@]} -eq 1 ]] || { echo "::error::expected exactly one chart dependency, found ${#rows[@]}"; exit 1; }
+          read -r _ wanted _ state <<< "${rows[0]}"
+          [[ "$wanted" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::helm/Chart.yaml: the dependency version must be exact, not a range ('$wanted')"; exit 1; }
+          [[ "$state" == ok ]] || { echo "::error::the NATS chart is not vendored in helm/charts/ or does not match Chart.yaml (status '$state')"; exit 1; }
+          locked=$(awk '/^- name: nats[[:space:]]*$/ { in_nats = 1 } in_nats && /^[[:space:]]+version:/ { gsub(/[ "]/, "", $2); print $2; exit }' helm/Chart.lock)
+          [[ "$wanted" == "$locked" ]] || { echo "::error::Chart.yaml pins '$wanted' but Chart.lock has '${locked:-nothing}'"; exit 1; }
 
       - name: Chart lint (default, dev and prod values)
         run: |
-          helm lint helm --namespace "$NAMESPACE" --strict
-          helm lint helm --namespace "$NAMESPACE" --strict -f helm/values-dev.yaml
-          helm lint helm --namespace "$NAMESPACE" --strict -f helm/values-prod.yaml
+          for extra in "" "-f helm/values-dev.yaml" "-f helm/values-prod.yaml"; do
+            # shellcheck disable=SC2086 # $extra is meant to split into the flag and the file
+            helm lint helm --namespace "$NAMESPACE" --strict $extra
+          done
+
+      - name: Render dev and prod values
+        run: |
+          for stage in dev prod; do
+            helm template broker helm --namespace "$NAMESPACE" -f "helm/values-$stage.yaml" > "render-$stage.yaml"
+          done
 
       - name: Manifests match the Kubernetes schemas (dev and prod values)
         run: |
-          for values in dev prod; do
-            echo "::group::broker chart, $values values"
-            helm template broker helm --namespace "$NAMESPACE" -f "helm/values-$values.yaml" > "render-$values.yaml"
-            docker run --rm -i "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" - < "render-$values.yaml"
+          for stage in dev prod; do
+            echo "::group::broker chart, $stage values"
+            docker run --rm -i "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" - < "render-$stage.yaml"
             echo "::endgroup::"
           done
 
       - name: Rules of the broker
         run: |
-          fail() { echo "::error::$1"; exit 1; }
-          for values in dev prod; do
-            file="render-$values.yaml"
-            # services connect to nats://nats:4222
-            grep -q -E '^kind: Service$' "$file" || fail "$values: no Service rendered"
-            [[ "$(helm template broker helm --namespace "$NAMESPACE" -f "helm/values-$values.yaml" --show-only charts/nats/templates/service.yaml | grep -c -E '^  name: nats$')" == "1" ]] || fail "$values: the client Service is not called nats"
-            # inside the cluster only
-            if grep -n -E 'type: (LoadBalancer|NodePort)|nodePort:|hostPort:|hostNetwork:' "$file"; then fail "$values: the broker is exposed outside the cluster"; fi
-            # JetStream on file storage, on a claim
-            grep -q -E '"store_dir": "/data"' "$file" || fail "$values: JetStream file storage is not configured"
-            grep -q -E 'kind: StatefulSet' "$file" || fail "$values: no StatefulSet"
-            grep -q -E 'volumeClaimTemplates:' "$file" || fail "$values: the streams have no PersistentVolumeClaim"
-            grep -q -E '^  replicas: 1$' "$file" || fail "$values: the StatefulSet is not one replica"
-            # without a hook `helm test` passes without testing anything
-            grep -Eq 'helm\.sh/hook"?:[[:space:]]*"?test' "$file" || fail "$values: the chart has no helm test hook (templates/tests/)"
+          problem() { echo "::error::$stage: $1"; exit 1; }
+          expect() { grep -Eq -- "$1" "$render" || problem "$2"; }
+          forbid() { if grep -En -- "$1" "$render"; then problem "$2"; fi; }
+
+          for stage in dev prod; do
+            render="render-$stage.yaml"
+
+            # Services dial nats://nats:4222
+            expect '^kind: Service$' "no Service rendered"
+            client_svc=$(helm template broker helm --namespace "$NAMESPACE" -f "helm/values-$stage.yaml" --show-only charts/nats/templates/service.yaml)
+            [[ "$(grep -c -E '^  name: nats$' <<< "$client_svc")" == 1 ]] || problem "the client Service is not called nats"
+
+            # Reachable inside the cluster only
+            forbid 'type: (LoadBalancer|NodePort)|nodePort:|hostPort:|hostNetwork:' "the broker is exposed outside the cluster"
+
+            # JetStream on file storage, backed by a claim, single replica
+            expect '"store_dir": "/data"' "JetStream file storage is not configured"
+            expect 'kind: StatefulSet' "no StatefulSet"
+            expect 'volumeClaimTemplates:' "the streams have no PersistentVolumeClaim"
+            expect '^  replicas: 1$' "the StatefulSet is not one replica"
+
+            # Without the hook `helm test` succeeds while testing nothing
+            expect 'helm\.sh/hook"?:[[:space:]]*"?test' "the chart has no helm test hook (templates/tests/)"
           done
-          # Prod admits the client port only to the services that connect.
-          grep -q -E '^kind: NetworkPolicy$' render-prod.yaml || fail "prod: no NetworkPolicy rendered"
+
+          # Only prod restricts the client port to the connecting services
+          stage=prod render=render-prod.yaml
+          expect '^kind: NetworkPolicy$' "no NetworkPolicy rendered"

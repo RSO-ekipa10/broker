@@ -1,28 +1,32 @@
-# NATS with JetStream for local runs, published on this machine only. The server version is the one the services pin
-# and the one the chart runs (helm/values.yaml); the cluster's limits and security settings are not needed here.
+# Single local NATS server with JetStream, bound to this machine's loopback. It runs the server version the services
+# pin and the chart deploys (helm/values.yaml); cluster limits and hardening are left out.
 #
-#   docker compose up -d --wait     # nats://localhost:4222, monitoring at http://localhost:8222/healthz
-#   docker compose down -v          # stop and delete the stored streams
+#   docker compose up -d --wait   -> client nats://localhost:4222, monitoring http://localhost:8222/healthz
+#   docker compose down -v        -> stops it and drops the stored streams
 #
-# Another NATS on this machine that publishes 127.0.0.1:4222 or 8222 (a compose file of a service, for one) clashes with
-# this one: start one or the other.
+# Any other NATS publishing 127.0.0.1:4222 or :8222 (for example a service's own compose file) collides with this
+# one; run only one at a time.
 name: broker
+
+volumes:
+  nats-data:
 
 services:
   nats:
     image: nats:2.15.2-alpine
-    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
-    ports:
-      - "127.0.0.1:4222:4222"
-      - "127.0.0.1:8222:8222"
+    command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
       - nats-data:/data
+    ports:
+      - target: 4222
+        published: "4222"
+        host_ip: 127.0.0.1
+      - target: 8222
+        published: "8222"
+        host_ip: 127.0.0.1
     healthcheck:
-      # 200 once the server and JetStream are up; the chart's probes use the same path
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-server-only=true"]
+      # Same endpoint as the chart's probes: 200 when the server and JetStream are ready.
+      test: wget -q -O /dev/null "http://127.0.0.1:8222/healthz?js-server-only=true" || exit 1
       interval: 5s
       timeout: 3s
       retries: 10
-
-volumes:
-  nats-data:
