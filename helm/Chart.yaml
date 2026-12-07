@@ -1,14 +1,13 @@
 apiVersion: v2
 name: broker
-description: Message broker of Chance. NATS with JetStream on file storage, from the official NATS chart pinned as a dependency, a NetworkPolicy for the services that connect and a helm test smoke test.
 type: application
-# Bump version on every chart change. appVersion follows the NATS server version of the dependency.
+description: Chance message broker. The official NATS chart (JetStream on file storage) as a pinned dependency, plus a NetworkPolicy for the connecting services and a helm test smoke test.
+# Raise on every change to the chart. appVersion tracks the NATS server version of the dependency.
 version: 0.1.0
 appVersion: "2.15.2"
 dependencies:
-  # Official chart of nats-io. Exact version, never a range: the packaged chart is committed in charts/ and
-  # Chart.lock holds its digest, so the pipeline needs no network. Chart 2.15.2 runs server 2.15.2, the version
-  # the services use locally.
+  # Official nats-io chart. An exact version, never a range: the archive is vendored in charts/ and Chart.lock holds
+  # its digest, so the pipeline works offline. Chart 2.15.2 runs server 2.15.2, which the services use locally.
   - name: nats
-    version: 2.15.2
     repository: https://nats-io.github.io/k8s/helm/charts
+    version: 2.15.2
