@@ -60,9 +60,10 @@ until someone deletes the budget. The chart turns it off. With three servers (fo
 
 On the client port 4222 only these Pods get in: the services whose Pod label `app.kubernetes.io/name` is one of
 `markets`, `trading`, `market-maker`, `market-data`, `tenants`, `payments` and `audit` (their chart names; the list is
-`networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 every Pod of the
-namespace gets in, and the Pods of the namespaces in `networkPolicy.monitorNamespaces` (`kube-system`: the KEDA operator
-reads the backlog of audit's consumers from `/jsz`, ADR-063; while KEDA is off nothing connects from there). The metrics
+`networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 only the Pods of
+the namespaces in `networkPolicy.monitorNamespaces` get in (`kube-system`: the KEDA operator reads the backlog of audit's
+consumers from `/jsz`, ADR-063; while KEDA is off nothing connects from there). The services do not need it, and
+`/connz` shows addresses and subjects; the exporter sits in the same Pod, and the probes come from the node. The metrics
 port 7777 admits only the namespace of Prometheus (`networkPolicy.metricsNamespace`, `monitoring`). Nothing else from
 other namespaces is admitted, and the policy has no egress rule (the server opens no connection of its own). The server
 Pods carry `app.kubernetes.io/name: nats`, which the render shows.
@@ -188,7 +189,7 @@ The pull-request check `chart-rules / test` ([`chart-ci.yml`](.github/workflows/
 actionlint, a check that the NATS chart is one exact version and vendored, and the rules of the broker on both renders: a
 Service called `nats`, ClusterIP only (no LoadBalancer, NodePort or host port anywhere), JetStream file storage on a
 claim, one replica, the exporter with JetStream metrics and its annotations, a `helm test` hook, and a NetworkPolicy in
-the prod render.
+the prod render that admits Prometheus and KEDA and opens no port to the whole namespace.
 
 The runtime claims above (non-root, read-only root file system, `1Gi` and `64Mi` parsed by the server, health on the probe
 paths, the smoke-test script passing twice in a row and leaving no stream behind, the full-store behaviour) were checked

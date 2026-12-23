@@ -121,3 +121,10 @@ jobs:
           # Only prod restricts the client port to the connecting services
           stage=prod render=render-prod.yaml
           expect '^kind: NetworkPolicy$' "no NetworkPolicy rendered"
+          render=policy-prod.yaml
+          helm template broker helm --namespace "$NAMESPACE" -f helm/values-prod.yaml --show-only templates/networkpolicy.yaml > "$render"
+          expect '^ +port: 7777$' "Prometheus cannot reach the exporter"
+          expect 'metadata\.name: monitoring$' "the metrics port is not limited to the namespace of Prometheus"
+          expect '^ +port: 8222$' "KEDA cannot reach the monitoring port"
+          expect '^ +- kube-system$' "the monitoring port does not admit kube-system"
+          forbid 'podSelector: \{\}' "a port is open to every Pod of the namespace"

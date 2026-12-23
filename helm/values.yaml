@@ -8,15 +8,15 @@
 smokeTest:
   image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
 
-# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for the whole namespace
-# and monitorNamespaces, metrics port for the namespace of Prometheus.
+# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for monitorNamespaces,
+# metrics port for the namespace of Prometheus.
 # Does nothing without a network policy engine in the cluster. Disabled by default, enabled by values-prod.yaml.
 networkPolicy:
   enabled: false
   # Value of the app.kubernetes.io/name label that each connecting service's chart sets on its Pods.
   clientApps: [markets, trading, market-maker, market-data, tenants, payments, audit]
-  # Other namespaces whose Pods may reach the monitoring port. The KEDA operator of the AKS add-on runs in kube-system
-  # and reads the pending messages of audit's consumers from /jsz (ADR-063). Empty admits this namespace only.
+  # Namespaces whose Pods may reach the monitoring port. The KEDA operator of the AKS add-on runs in kube-system
+  # and reads the pending messages of audit's consumers from /jsz (ADR-063). Empty admits nobody.
   monitorNamespaces: [kube-system]
   # Namespace whose Pods may scrape the exporter.
   metricsNamespace: monitoring

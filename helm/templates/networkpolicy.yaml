@@ -1,6 +1,6 @@
 {{- /*
   Ingress only (the server dials nothing out). Three rules:
-    monitoring port  any Pod in the policy's namespace and in networkPolicy.monitorNamespaces (KEDA)
+    monitoring port  any Pod in networkPolicy.monitorNamespaces (KEDA); the probes come from the node and need no rule
     client port      the services in networkPolicy.clientApps, matched on their Pods' app.kubernetes.io/name label,
                      plus this release's smoke-test Pod
     metrics port     any Pod in networkPolicy.metricsNamespace (Prometheus)
@@ -20,18 +20,17 @@ spec:
   podSelector:
     matchLabels: {{- include "broker.natsSelectorLabels" . | nindent 6 }}
   ingress:
+    {{- with .Values.networkPolicy.monitorNamespaces }}
     - ports:
         - protocol: TCP
           port: {{ $ports.monitor.port }}
       from:
-        - podSelector: {}
-        {{- with .Values.networkPolicy.monitorNamespaces }}
         - namespaceSelector:
             matchExpressions:
               - key: kubernetes.io/metadata.name
                 operator: In
                 values: {{- toYaml . | nindent 18 }}
-        {{- end }}
+    {{- end }}
     - ports:
         - protocol: TCP
           port: {{ $ports.nats.port }}
