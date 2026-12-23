@@ -22,7 +22,7 @@ a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test, 
 
 `helm template` with the prod values renders six objects: a ConfigMap (the server configuration), a **StatefulSet** with
 one replica and a 2 GiB PersistentVolumeClaim for the streams, two **Services** (`nats`, a ClusterIP, and the headless
-`nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (created only by `helm test`). With
+`nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (runs after a deploy and is removed when it passes). With
 the dev values the NetworkPolicy is left out (five objects). The NATS Pod has two containers: the server and
 the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 
@@ -199,36 +199,23 @@ probes, the NetworkPolicy, `helm test` itself).
 
 ## Deploy
 
-[`ci-cd.yml`](.github/workflows/ci-cd.yml) calls the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`,
-`service-ci-cd.yml`) with `build-image: false`: no code and no image, so it skips the npm steps and the image build,
-push and digest, and passes the chart no `image.repository`, `image.tag` or `image.digest` (the schema rejects them on
-purpose). It also passes `deploy: false`, so for now a push to `main` runs only the checks.
+A push to `main` releases the commit. The pipeline ([`ci-cd.yml`](.github/workflows/ci-cd.yml), which calls the
+organization's shared workflow with `build-image: false`, ADR-051) writes it into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), and Argo CD applies the chart in the namespace `prod` with
+`values-prod.yaml`, waits for the server and runs the smoke test. The test's hook stands in the chart twice, for Helm and
+for Argo CD, which skips Helm's. A version whose test fails is taken back (ADR-048). While the cluster is off, the version
+only waits there for the next start.
 
-With deploy on, a push to `main` runs the chart checks, logs in to Azure with OIDC, installs the chart with Helm 4 as
-release `broker` into the namespace `prod` with `values-prod.yaml`, runs `helm test` (this chart's smoke test) and rolls the
-release back when it fails (ADR-047, ADR-048). A manual run (input `sha`) redeploys or rolls back to the chart of an earlier
-commit of `main`. The NATS chart is vendored, so Helm needs neither `helm dependency build` nor the network. The release
-name does not matter, since the objects are called `nats`. No Secret is needed: the caller passes no `app-env`, and no
-Docker Hub variable or token.
+A manual run (input `sha`) releases the chart of an earlier commit of `main` again. The disk with the streams stays
+whatever happens to a release: `deployments` never deletes what this chart has made. The chart needs no Kubernetes
+Secret, and the NATS chart is vendored, so nothing is downloaded to render it. Releasing needs the organization variable
+`RELEASE_APP_CLIENT_ID` and the organization secret `RELEASE_APP_KEY`.
 
 The rules the shared workflow does not know stay in [`chart-ci.yml`](.github/workflows/chart-ci.yml), a second job
-`chart-rules` of the same caller (check `chart-rules / test`). On a push to `main` the job `pipeline` waits for it,
-because without a branch ruleset nothing else stops a merge that breaks a rule of the broker.
+`chart-rules` of the same caller (check `chart-rules / test`). On a push to `main` the job `pipeline` waits for it, so
+nothing that breaks a rule of the broker is released.
 
-A deploy needs the organization variable `AZURE_CLIENT_ID`, the secrets `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`, the
-environment `production` limited to `main`, and the namespace `prod`, as for the services. In the infrastructure
-repository that means a line `broker = "production"` in `local.deploy_repositories` (`envs/prod/azure.tf`), which creates
-the federated credential for this repository and shares the Azure variable and secrets with it. Without it
-`vars.AZURE_CLIENT_ID` is empty and the deploy stops at "Check the inputs".
-
-By hand, the deploy is the two commands the workflow runs (`--rollback-on-failure` is the Helm 4 name of `--atomic`):
-
-```bash
-helm upgrade --install broker ./helm -n prod -f helm/values-prod.yaml --rollback-on-failure --wait --timeout 5m
-helm test broker -n prod --timeout 2m --logs
-```
-
-Install the broker right after PostgreSQL if you can, but nothing breaks if not: see "How the services connect".
+The order does not matter: the services start without the broker (see "How the services connect").
 
 ## Update the NATS chart
 
