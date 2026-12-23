@@ -1,10 +1,11 @@
 {{- /*
-  Ingress only (the server dials nothing out). Two rules:
+  Ingress only (the server dials nothing out). Three rules:
     monitoring port  any Pod in the policy's namespace
     client port      the services in networkPolicy.clientApps, matched on their Pods' app.kubernetes.io/name label,
                      plus this release's smoke-test Pod
-  Peers are selected inside the policy's own namespace, so services elsewhere are not admitted. Takes effect only
-  where the cluster runs a network policy engine.
+    metrics port     any Pod in networkPolicy.metricsNamespace (Prometheus)
+  The first two select peers inside the policy's own namespace, so services elsewhere are not admitted.
+  Takes effect only where the cluster runs a network policy engine.
 */ -}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $ports := .Values.nats.config }}
@@ -40,4 +41,13 @@ spec:
                 {{- range .Values.networkPolicy.clientApps }}
                   - {{ . | quote }}
                 {{- end }}
+    {{- if .Values.nats.promExporter.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.nats.promExporter.port }}
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.metricsNamespace }}
+    {{- end }}
 {{- end }}

@@ -5,6 +5,7 @@
   "type": "object",
   "additionalProperties": false,
   "definitions": {
+    "namespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" },
     "storageSize": {
       "type": "string",
       "pattern": "^[0-9]+(Mi|Gi)$"
@@ -30,6 +31,7 @@
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["metricsNamespace"],
       "properties": {
         "enabled": { "type": "boolean" },
         "clientApps": {
@@ -38,6 +40,10 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }
+        },
+        "metricsNamespace": {
+          "description": "Namespace of Prometheus, admitted on the exporter port",
+          "$ref": "#/definitions/namespace"
         }
       }
     },
@@ -113,9 +119,58 @@
           }
         },
         "container": { "type": "object" },
-        "podTemplate": { "type": "object" },
+        "podTemplate": {
+          "type": "object",
+          "properties": {
+            "merge": {
+              "type": "object",
+              "properties": {
+                "metadata": {
+                  "type": "object",
+                  "properties": {
+                    "annotations": {
+                      "description": "Prometheus finds the exporter by these; the port is promExporter.port",
+                      "type": "object",
+                      "propertyNames": {
+                        "anyOf": [
+                          { "enum": ["prometheus.io/scrape", "prometheus.io/port", "prometheus.io/path"] },
+                          { "not": { "pattern": "^prometheus\\.io/" } }
+                        ]
+                      },
+                      "properties": {
+                        "prometheus.io/scrape": { "enum": ["true", "false"] },
+                        "prometheus.io/port": { "const": "7777" },
+                        "prometheus.io/path": { "const": "/metrics" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "podDisruptionBudget": { "type": "object" },
-        "promExporter": { "type": "object" },
+        "promExporter": {
+          "description": "The keys of the NATS chart. Without a port the NetworkPolicy rule would admit every port.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "port", "image"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "monitorDomain": { "type": "string" },
+            "env": { "type": "object" },
+            "merge": { "type": "object" },
+            "patch": { "type": "array" },
+            "podMonitor": { "type": "object" },
+            "global": { "type": "object" },
+            "port": { "description": "Also in the prometheus.io/port annotation", "const": 7777 },
+            "image": {
+              "type": "object",
+              "required": ["digest"],
+              "properties": { "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } }
+            }
+          }
+        },
         "reloader": { "type": "object" }
       }
     }

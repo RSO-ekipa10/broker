@@ -107,6 +107,12 @@ jobs:
             expect 'volumeClaimTemplates:' "the streams have no PersistentVolumeClaim"
             expect '^  replicas: 1$' "the StatefulSet is not one replica"
 
+            # Consumer backlog for Prometheus: the exporter with JetStream metrics, found by its annotations
+            expect '^ +- -jsz=all$' "the NATS exporter does not serve JetStream metrics"
+            for annotation in 'scrape: "true"' 'port: "7777"' 'path: /metrics'; do
+              expect "prometheus\.io/$annotation" "Prometheus cannot find the exporter (prometheus.io/$annotation)"
+            done
+
             # Without the hook `helm test` succeeds while testing nothing
             expect 'helm\.sh/hook"?:[[:space:]]*"?test' "the chart has no helm test hook (templates/tests/)"
           done

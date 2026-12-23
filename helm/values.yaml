@@ -8,12 +8,15 @@
 smokeTest:
   image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
 
-# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for the whole namespace.
+# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for the whole namespace,
+# metrics port for the namespace of Prometheus.
 # Does nothing without a network policy engine in the cluster. Disabled by default, enabled by values-prod.yaml.
 networkPolicy:
   enabled: false
   # Value of the app.kubernetes.io/name label that each connecting service's chart sets on its Pods.
   clientApps: [markets, trading, market-maker, market-data, tenants, payments, audit]
+  # Namespace whose Pods may scrape the exporter.
+  metricsNamespace: monitoring
 
 nats:
   # Fixed Service name: clients dial nats://nats:4222 regardless of the release name (the schema enforces it).
@@ -44,6 +47,11 @@ nats:
     configChecksumAnnotation: true
     # The image runs as root by default; fsGroup makes the volume writable for uid 1000.
     merge:
+      metadata:
+        annotations:
+          prometheus.io/scrape: "true"
+          prometheus.io/port: "7777" # promExporter.port
+          prometheus.io/path: /metrics
       spec:
         automountServiceAccountToken: false
         securityContext:
@@ -92,8 +100,23 @@ nats:
   # A single server gains nothing from a config reload over a pod restart, and the sidecar is one more image to pin.
   reloader: {enabled: false}
 
-  # No scraper exists yet.
-  promExporter: {enabled: false}
+  # Second container of the Pod: turns /varz, /jsz and the other monitoring endpoints into Prometheus metrics, with the
+  # backlog of every durable consumer (README, "Backlog metrics"). The chart passes -jsz=all because JetStream is on.
+  promExporter:
+    enabled: true # when off, drop the prometheus.io annotations above as well, or Prometheus reports a dead target
+    port: 7777
+    image:
+      repository: natsio/prometheus-nats-exporter
+      tag: 0.20.2 # for the reader; the chart renders the digest only
+      digest: sha256:c623b608e148e31e1c1c878673a197f1828e58ce90de4f01d22f1baa84c8fee9
+    merge:
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 32Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
 
   # With one replica a budget protects nothing (maxUnavailable 1) or blocks every node drain (minAvailable 1);
   # README, "Why no PodDisruptionBudget".
