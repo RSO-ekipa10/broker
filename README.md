@@ -23,8 +23,8 @@ a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test, 
 `helm template` with the prod values renders six objects: a ConfigMap (the server configuration), a **StatefulSet** with
 one replica and a 2 GiB PersistentVolumeClaim for the streams, two **Services** (`nats`, a ClusterIP, and the headless
 `nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (created only by `helm test`). With
-the dev values the NetworkPolicy is left out (five objects). No Ingress, LoadBalancer, NodePort, always-on nats-box or
-metrics sidecar.
+the dev values the NetworkPolicy is left out (five objects). The NATS Pod has two containers: the server and
+the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 
 ## The values in plain words
 
@@ -37,12 +37,14 @@ metrics sidecar.
 | Memory | request 96 Mi, limit 256 Mi, soft Go limit 200 MiB | Measured, below |
 | CPU | request 50m, no limit | Like the service charts: a CPU limit only throttles |
 | Client port | 4222 on the `nats` Service | The only port the services use |
-| Monitoring port | 8222 on the `nats` Service (`/healthz`, `/varz`, `/jsz`) | The probes use it; a scraper can read it later |
+| Monitoring port | 8222 on the `nats` Service (`/healthz`, `/varz`, `/jsz`) | The probes and the metrics exporter use it |
+| Metrics port | 7777 on the NATS Pod (`/metrics`), not on a Service | Prometheus finds the Pod by its `prometheus.io` annotations ("Backlog metrics") |
+| Metrics exporter | `prometheus-nats-exporter` 0.20.2, request 10m CPU and 16 Mi, limit 32 Mi, same restrictions as the server | Consumers that fall behind show up before anyone misses an event |
 | Exposure | ClusterIP only; the schema rejects another type in a merge, and the pipeline fails on any LoadBalancer, NodePort or host port in the render | The broker has no authentication (follow-up 1), so it must not be reachable from outside |
 | Cluster, leaf nodes, gateway, WebSocket, MQTT | off | One server; nothing else open |
 | Config reloader sidecar | off; a changed configuration restarts the pod (checksum annotation) | With one server a reload saves nothing, and the sidecar is one more container to run and pin |
 | Security | user 1000 (the image itself runs as root), read-only root file system, no capabilities, no privilege escalation, default seccomp profile, no service account token | The server writes only to its volume and a pid file |
-| Images | server by digest (`nats:2.15.2-alpine`, the version of the services' compose files), nats-box 0.20.0 by tag and digest | A tag can move; a digest cannot |
+| Images | server by digest (`nats:2.15.2-alpine`, the version of the services' compose files), the exporter by digest (0.20.2), nats-box 0.20.0 by tag and digest | A tag can move; a digest cannot |
 | PodDisruptionBudget | none | Below |
 | NetworkPolicy | off by default, **on in the prod values** | Below |
 
@@ -58,14 +60,37 @@ until someone deletes the budget. The chart turns it off. With three servers (fo
 On the client port 4222 only these Pods get in: the services whose Pod label `app.kubernetes.io/name` is one of
 `markets`, `trading`, `market-maker`, `market-data`, `tenants`, `payments` and `audit` (their chart names; the list is
 `networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 every Pod of the
-namespace gets in. Pods of other namespaces are not admitted, and the policy has no egress rule (the server opens no
-connection of its own). The server Pods carry `app.kubernetes.io/name: nats`, which the render shows.
+namespace gets in, and the Pods of the namespaces in `networkPolicy.monitorNamespaces` (`kube-system`: the KEDA operator
+reads the backlog of audit's consumers from `/jsz`, ADR-063; while KEDA is off nothing connects from there). The metrics
+port 7777 admits only the namespace of Prometheus (`networkPolicy.metricsNamespace`, `monitoring`). Nothing else from
+other namespaces is admitted, and the policy has no egress rule (the server opens no connection of its own). The server
+Pods carry `app.kubernetes.io/name: nats`, which the render shows.
 
 `audit` is in the list because its chart sets `NATS_URL` and it consumes all four streams.
 
 A NetworkPolicy does something only when the cluster runs a network policy engine; without one the object is ignored.
 The prod values switch it on anyway: it costs nothing without an engine and holds from the day one exists. Whether
 `rso-cluster` has one is not known (follow-up 2).
+
+## Backlog metrics
+
+A second container in the NATS Pod, the official exporter, reads the monitoring port of its own Pod and serves the
+numbers to Prometheus on `:7777/metrics`. Besides the server's own figures there is one series per stream and durable
+consumer (labels `stream_name` and `consumer_name`):
+
+| Metric | What it says |
+|---|---|
+| `nats_consumer_num_pending` | Messages in the stream that the consumer has not been given yet: its backlog |
+| `nats_consumer_num_ack_pending` | Messages delivered and not acknowledged yet |
+| `nats_consumer_num_redelivered` | Messages among them that were delivered more than once: a handler that keeps failing |
+
+`nats_stream_total_messages`, `nats_stream_total_bytes` and `nats_server_max_storage` show how full the store is. All
+names start with `nats_` because the NATS chart sets that prefix; the exporter's own documentation says `jetstream_`.
+They were read from a local run with a consumer left behind on purpose: of five messages two were taken and one of them
+came again, and the exporter showed 3 pending, 2 unacknowledged and 1 redelivered.
+
+Prometheus of the observability stack scrapes every Pod with these annotations; dashboards and alerts belong to that
+repository. The cost is one more small container; its memory use in the cluster is not measured yet.
 
 ## Storage and memory (the reasoning)
 
@@ -158,7 +183,8 @@ kubeconform -strict -summary -kubernetes-version 1.35.0 render-prod.yaml     # t
 The pull-request check `chart-rules / test` ([`chart-ci.yml`](.github/workflows/chart-ci.yml)) runs these, plus
 actionlint, a check that the NATS chart is one exact version and vendored, and the rules of the broker on both renders: a
 Service called `nats`, ClusterIP only (no LoadBalancer, NodePort or host port anywhere), JetStream file storage on a
-claim, one replica, a `helm test` hook, and a NetworkPolicy in the prod render.
+claim, one replica, the exporter with JetStream metrics and its annotations, a `helm test` hook, and a NetworkPolicy in
+the prod render.
 
 The runtime claims above (non-root, read-only root file system, `1Gi` and `64Mi` parsed by the server, health on the probe
 paths, the smoke-test script passing twice in a row and leaving no stream behind, the full-store behaviour) were checked
@@ -223,8 +249,8 @@ vendored chart does not match `Chart.yaml` or the lock.
    that for the demo, or build the users after the first end-to-end run?
 2. **Does `rso-cluster` have a network policy engine?** It is chosen when a cluster is created. Check it when the broker is
    first deployed; if there is none, this policy does nothing.
-3. **Metrics.** The monitoring port serves `/varz` and `/jsz`; nothing scrapes them. When a metrics stack exists, turn on
-   the NATS chart's exporter (`nats.promExporter.enabled`, one more container).
+3. **Alerts on the backlog.** The metrics are served ("Backlog metrics"); the alert rules are still to be written in the
+   observability repository, and the exporter's memory limit is to be checked against its use in the cluster.
 4. **One server is a single point of failure.** A pod restart (node upgrade, crash) is a short outage during which the
    services keep working and their events wait in the outboxes. Losing the volume loses the streams and the consumer
    positions: the services create both again, market-data rebuilds from its own copy of the events (ADR-032), and the
