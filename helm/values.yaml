@@ -99,6 +99,10 @@ nats:
     ports:
       monitor: {enabled: true}
       nats: {enabled: true}
+    # A Pod is ready only while all its containers are. Without this a broken exporter would take the only server out of
+    # the Service; a client that dials a server that is really down retries anyway.
+    merge:
+      spec: {publishNotReadyAddresses: true}
 
   # A single server gains nothing from a config reload over a pod restart, and the sidecar is one more image to pin.
   reloader: {enabled: false}

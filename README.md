@@ -40,6 +40,7 @@ the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 | Monitoring port | 8222 on the `nats` Service (`/healthz`, `/varz`, `/jsz`) | The probes and the metrics exporter use it |
 | Metrics port | 7777 on the NATS Pod (`/metrics`), not on a Service | Prometheus finds the Pod by its `prometheus.io` annotations ("Backlog metrics") |
 | Metrics exporter | `prometheus-nats-exporter` 0.20.2, request 10m CPU and 16 Mi, limit 32 Mi, same restrictions as the server | Consumers that fall behind show up before anyone misses an event |
+| Not ready Pods | stay in the `nats` Service (`publishNotReadyAddresses`) | A Pod is ready only while both containers are; a broken exporter must not cut every service off from the one server |
 | Exposure | ClusterIP only; the schema rejects another type in a merge, and the pipeline fails on any LoadBalancer, NodePort or host port in the render | The broker has no authentication (follow-up 1), so it must not be reachable from outside |
 | Cluster, leaf nodes, gateway, WebSocket, MQTT | off | One server; nothing else open |
 | Config reloader sidecar | off; a changed configuration restarts the pod (checksum annotation) | With one server a reload saves nothing, and the sidecar is one more container to run and pin |
@@ -88,6 +89,9 @@ consumer (labels `stream_name` and `consumer_name`):
 names start with `nats_` because the NATS chart sets that prefix; the exporter's own documentation says `jetstream_`.
 They were read from a local run with a consumer left behind on purpose: of five messages two were taken and one of them
 came again, and the exporter showed 3 pending, 2 unacknowledged and 1 redelivered.
+
+When the server is down and the exporter still runs, `/metrics` keeps answering 200 and `nats_varz_*` keeps its last
+values. An alert on the broker therefore needs `absent(nats_server_total_streams)` as well as `up == 0`.
 
 Prometheus of the observability stack scrapes every Pod with these annotations; dashboards and alerts belong to that
 repository. The cost is one more small container; its memory use in the cluster is not measured yet.
