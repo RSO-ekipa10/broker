@@ -7,9 +7,9 @@
 #                 prod local-address check
 #                 "chart-rules / test": workflow lint, NATS chart pinned and vendored, strict lint, manifests checked
 #                 against the cluster's Kubernetes schemas, broker rules (including the helm test hook)
-#   push to main  the same checks; deploying is off (deploy: false below)
-#   manual run    redeploys or rolls back to the chart of an earlier main commit (input "sha"); has no effect while
-#                 deploy is false
+#   push to main  the same checks, then the commit is released: written into the repository deployments, from where
+#                 Argo CD applies the chart and runs the smoke test
+#   manual run    releases the chart of an earlier main commit again (input "sha")
 name: ci-cd
 
 permissions: {contents: read}
@@ -20,45 +20,43 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit SHA on main whose chart to redeploy or roll back to (empty = newest commit)
+        description: Full commit SHA on main whose chart to release again (empty = newest commit)
         type: string
         default: ""
 
 concurrency:
   # A newer push cancels the older run of a pull request. Runs on main (push or manual) share one group and queue
-  # instead of cancelling, because killing "helm upgrade" leaves the release stuck; GitHub keeps a single waiting run
-  # per group, so the newest commit wins. A manual run from another branch gets its own group and deploys nothing.
+  # instead of cancelling, so versions are released in the order of the commits; GitHub keeps a single waiting run per
+  # group, so the newest commit wins. A manual run from another branch gets its own group and releases nothing.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'main' || github.ref }}
 
 jobs:
   chart-rules:
     # Reusable chart-ci.yml, whose job id is "test": the check is named "chart-rules / test". Not run by a manual
-    # redeploy, which only repeats a commit main has already checked.
+    # run, which only releases a commit main has already checked.
     if: github.event_name != 'workflow_dispatch'
     permissions: {contents: read}
     uses: ./.github/workflows/chart-ci.yml
 
   pipeline:
     # Job id "pipeline" plus the called job "test" gives "pipeline / test", the check the branch ruleset requires.
-    # A push waits for "chart-rules", since nothing else guards a deploy against a broken broker rule; a pull request
+    # A push waits for "chart-rules", since nothing else guards a release against a broken broker rule; a pull request
     # runs both jobs side by side. !cancelled() keeps this job running when a needed job was skipped (manual run), so
     # the condition decides.
     needs: chart-rules
     if: ${{ !cancelled() && (needs.chart-rules.result == 'success' || github.event_name != 'push') }}
-    # Upper bound for the called workflow; only its deploy job uses id-token.
     permissions:
       contents: read
-      id-token: write # lets the deploy job log in to Azure through OIDC
+      id-token: write # not used here, but GitHub refuses the call without it: another job of the shared workflow asks
     # @main until the shared workflow has a release tag; then pin the tag's commit SHA and keep the tag as a comment.
     uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
     with:
-      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
       build-image: false
-      deploy: false
+      release: true # into the repository deployments, from where Argo CD takes it
+      release-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       service: broker # doubles as the Helm release name
       sha: ${{ inputs.sha }}
     secrets:
-      # Named secrets instead of "inherit". No Docker Hub token (nothing is pushed), no app-env (no Secret needed).
-      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-      azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # Named secrets instead of "inherit". No Docker Hub token: nothing is pushed.
+      release-app-key: ${{ secrets.RELEASE_APP_KEY }}

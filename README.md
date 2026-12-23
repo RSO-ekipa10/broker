@@ -22,7 +22,7 @@ a Helm chart that wraps the official NATS chart, a NetworkPolicy, a smoke test, 
 
 `helm template` with the prod values renders six objects: a ConfigMap (the server configuration), a **StatefulSet** with
 one replica and a 2 GiB PersistentVolumeClaim for the streams, two **Services** (`nats`, a ClusterIP, and the headless
-`nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (created only by `helm test`). With
+`nats-headless` the StatefulSet needs), the **NetworkPolicy** and the smoke-test Pod (runs after a deploy and is removed when it passes). With
 the dev values the NetworkPolicy is left out (five objects). The NATS Pod has two containers: the server and
 the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 
@@ -40,6 +40,7 @@ the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 | Monitoring port | 8222 on the `nats` Service (`/healthz`, `/varz`, `/jsz`) | The probes and the metrics exporter use it |
 | Metrics port | 7777 on the NATS Pod (`/metrics`), not on a Service | Prometheus finds the Pod by its `prometheus.io` annotations ("Backlog metrics") |
 | Metrics exporter | `prometheus-nats-exporter` 0.20.2, request 10m CPU and 16 Mi, limit 32 Mi, same restrictions as the server | Consumers that fall behind show up before anyone misses an event |
+| Not ready Pods | stay in the `nats` Service (`publishNotReadyAddresses`) | A Pod is ready only while both containers are; a broken exporter must not cut every service off from the one server |
 | Exposure | ClusterIP only; the schema rejects another type in a merge, and the pipeline fails on any LoadBalancer, NodePort or host port in the render | The broker has no authentication (follow-up 1), so it must not be reachable from outside |
 | Cluster, leaf nodes, gateway, WebSocket, MQTT | off | One server; nothing else open |
 | Config reloader sidecar | off; a changed configuration restarts the pod (checksum annotation) | With one server a reload saves nothing, and the sidecar is one more container to run and pin |
@@ -59,9 +60,10 @@ until someone deletes the budget. The chart turns it off. With three servers (fo
 
 On the client port 4222 only these Pods get in: the services whose Pod label `app.kubernetes.io/name` is one of
 `markets`, `trading`, `market-maker`, `market-data`, `tenants`, `payments` and `audit` (their chart names; the list is
-`networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 every Pod of the
-namespace gets in, and the Pods of the namespaces in `networkPolicy.monitorNamespaces` (`kube-system`: the KEDA operator
-reads the backlog of audit's consumers from `/jsz`, ADR-063; while KEDA is off nothing connects from there). The metrics
+`networkPolicy.clientApps`), and the smoke-test Pod of the release. On the monitoring port 8222 only the Pods of
+the namespaces in `networkPolicy.monitorNamespaces` get in (`kube-system`: the KEDA operator reads the backlog of audit's
+consumers from `/jsz`, ADR-063; while KEDA is off nothing connects from there). The services do not need it, and
+`/connz` shows addresses and subjects; the exporter sits in the same Pod, and the probes come from the node. The metrics
 port 7777 admits only the namespace of Prometheus (`networkPolicy.metricsNamespace`, `monitoring`). Nothing else from
 other namespaces is admitted, and the policy has no egress rule (the server opens no connection of its own). The server
 Pods carry `app.kubernetes.io/name: nats`, which the render shows.
@@ -88,6 +90,9 @@ consumer (labels `stream_name` and `consumer_name`):
 names start with `nats_` because the NATS chart sets that prefix; the exporter's own documentation says `jetstream_`.
 They were read from a local run with a consumer left behind on purpose: of five messages two were taken and one of them
 came again, and the exporter showed 3 pending, 2 unacknowledged and 1 redelivered.
+
+When the server is down and the exporter still runs, `/metrics` keeps answering 200 and `nats_varz_*` keeps its last
+values. An alert on the broker therefore needs `absent(nats_server_total_streams)` as well as `up == 0`.
 
 Prometheus of the observability stack scrapes every Pod with these annotations; dashboards and alerts belong to that
 repository. The cost is one more small container; its memory use in the cluster is not measured yet.
@@ -184,7 +189,7 @@ The pull-request check `chart-rules / test` ([`chart-ci.yml`](.github/workflows/
 actionlint, a check that the NATS chart is one exact version and vendored, and the rules of the broker on both renders: a
 Service called `nats`, ClusterIP only (no LoadBalancer, NodePort or host port anywhere), JetStream file storage on a
 claim, one replica, the exporter with JetStream metrics and its annotations, a `helm test` hook, and a NetworkPolicy in
-the prod render.
+the prod render that admits Prometheus and KEDA and opens no port to the whole namespace.
 
 The runtime claims above (non-root, read-only root file system, `1Gi` and `64Mi` parsed by the server, health on the probe
 paths, the smoke-test script passing twice in a row and leaving no stream behind, the full-store behaviour) were checked
@@ -194,36 +199,23 @@ probes, the NetworkPolicy, `helm test` itself).
 
 ## Deploy
 
-[`ci-cd.yml`](.github/workflows/ci-cd.yml) calls the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`,
-`service-ci-cd.yml`) with `build-image: false`: no code and no image, so it skips the npm steps and the image build,
-push and digest, and passes the chart no `image.repository`, `image.tag` or `image.digest` (the schema rejects them on
-purpose). It also passes `deploy: false`, so for now a push to `main` runs only the checks.
+A push to `main` releases the commit. The pipeline ([`ci-cd.yml`](.github/workflows/ci-cd.yml), which calls the
+organization's shared workflow with `build-image: false`, ADR-051) writes it into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), and Argo CD applies the chart in the namespace `prod` with
+`values-prod.yaml`, waits for the server and runs the smoke test. The test's hook stands in the chart twice, for Helm and
+for Argo CD, which skips Helm's. A version whose test fails is taken back (ADR-048). While the cluster is off, the version
+only waits there for the next start.
 
-With deploy on, a push to `main` runs the chart checks, logs in to Azure with OIDC, installs the chart with Helm 4 as
-release `broker` into the namespace `prod` with `values-prod.yaml`, runs `helm test` (this chart's smoke test) and rolls the
-release back when it fails (ADR-047, ADR-048). A manual run (input `sha`) redeploys or rolls back to the chart of an earlier
-commit of `main`. The NATS chart is vendored, so Helm needs neither `helm dependency build` nor the network. The release
-name does not matter, since the objects are called `nats`. No Secret is needed: the caller passes no `app-env`, and no
-Docker Hub variable or token.
+A manual run (input `sha`) releases the chart of an earlier commit of `main` again. The disk with the streams stays
+whatever happens to a release: `deployments` never deletes what this chart has made. The chart needs no Kubernetes
+Secret, and the NATS chart is vendored, so nothing is downloaded to render it. Releasing needs the organization variable
+`RELEASE_APP_CLIENT_ID` and the organization secret `RELEASE_APP_KEY`.
 
 The rules the shared workflow does not know stay in [`chart-ci.yml`](.github/workflows/chart-ci.yml), a second job
-`chart-rules` of the same caller (check `chart-rules / test`). On a push to `main` the job `pipeline` waits for it,
-because without a branch ruleset nothing else stops a merge that breaks a rule of the broker.
+`chart-rules` of the same caller (check `chart-rules / test`). On a push to `main` the job `pipeline` waits for it, so
+nothing that breaks a rule of the broker is released.
 
-A deploy needs the organization variable `AZURE_CLIENT_ID`, the secrets `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`, the
-environment `production` limited to `main`, and the namespace `prod`, as for the services. In the infrastructure
-repository that means a line `broker = "production"` in `local.deploy_repositories` (`envs/prod/azure.tf`), which creates
-the federated credential for this repository and shares the Azure variable and secrets with it. Without it
-`vars.AZURE_CLIENT_ID` is empty and the deploy stops at "Check the inputs".
-
-By hand, the deploy is the two commands the workflow runs (`--rollback-on-failure` is the Helm 4 name of `--atomic`):
-
-```bash
-helm upgrade --install broker ./helm -n prod -f helm/values-prod.yaml --rollback-on-failure --wait --timeout 5m
-helm test broker -n prod --timeout 2m --logs
-```
-
-Install the broker right after PostgreSQL if you can, but nothing breaks if not: see "How the services connect".
+The order does not matter: the services start without the broker (see "How the services connect").
 
 ## Update the NATS chart
 
