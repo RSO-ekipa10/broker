@@ -1,5 +1,4 @@
 # Prod overrides. The sizes in values.yaml are the prod sizes (one small node, README "Storage and memory"); this file
-# switches the NetworkPolicy on. It only has an effect where the cluster has a network policy engine (README,
-# "Follow-ups").
+# switches the NetworkPolicy on, which the cluster's Cilium enforces.
 networkPolicy:
   enabled: true
