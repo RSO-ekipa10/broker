@@ -54,7 +54,7 @@ the metrics exporter. No Ingress, LoadBalancer, NodePort or always-on nats-box.
 A PodDisruptionBudget limits how many pods of a set a voluntary disruption (a node drain, a cluster upgrade) may take
 down at once. With one replica there are two choices. `maxUnavailable: 1` (the NATS chart's default) allows evicting the
 one pod, so it protects nothing. `minAvailable: 1` forbids it, so every node drain and AKS upgrade hangs on the broker
-until someone deletes the budget. The chart turns it off. With three servers (follow-up 6) the budget comes back.
+until someone deletes the budget. The chart turns it off. With three servers (follow-up 5) the budget comes back.
 
 ### The NetworkPolicy
 
@@ -71,8 +71,7 @@ Pods carry `app.kubernetes.io/name: nats`, which the render shows.
 `audit` is in the list because its chart sets `NATS_URL` and it consumes all four streams.
 
 A NetworkPolicy does something only when the cluster runs a network policy engine; without one the object is ignored.
-The prod values switch it on anyway: it costs nothing without an engine and holds from the day one exists. Whether
-`rso-cluster` has one is not known (follow-up 2).
+The cluster runs Cilium, which enforces it.
 
 ## Backlog metrics
 
@@ -194,8 +193,7 @@ the prod render that admits Prometheus and KEDA and opens no port to the whole n
 The runtime claims above (non-root, read-only root file system, `1Gi` and `64Mi` parsed by the server, health on the probe
 paths, the smoke-test script passing twice in a row and leaving no stream behind, the full-store behaviour) were checked
 by running the chart's image digest, configuration and security settings in Docker, and the smoke-test script in nats-box
-with its own restricted settings. Not run: anything in a cluster (Kubernetes' handling of `fsGroup` on the claim, the
-probes, the NetworkPolicy, `helm test` itself).
+with its own restricted settings. In the cluster the broker runs since 2026-12-25, and every release runs the smoke test there.
 
 ## Deploy
 
@@ -237,19 +235,15 @@ vendored chart does not match `Chart.yaml` or the lock.
    credential and a code change in their NATS connection, plus a Secret, its rotation and a coordinated rollout across
    seven repositories, none of which this repository can do alone. Until then the NetworkPolicy is the only control, and it
    is weaker than a credential: a Pod admitted by label can publish to any stream, forged events included (whoever creates
-   a Pod sets its labels), and with no policy engine in the cluster there is no control at all. **Open question:** accept
-   that for the demo, or build the users after the first end-to-end run?
-2. **Does `rso-cluster` have a network policy engine?** It is chosen when a cluster is created. Check it when the broker is
-   first deployed; if there is none, this policy does nothing.
-3. **Alerts on the backlog.** The metrics are served ("Backlog metrics"); the alert rules are still to be written in the
-   observability repository, and the exporter's memory limit is to be checked against its use in the cluster.
-4. **One server is a single point of failure.** A pod restart (node upgrade, crash) is a short outage during which the
+   a Pod sets its labels). **Open question:** accept that, or build the users?
+2. **The exporter's memory limit** is to be checked against its use in the cluster.
+3. **One server is a single point of failure.** A pod restart (node upgrade, crash) is a short outage during which the
    services keep working and their events wait in the outboxes. Losing the volume loses the streams and the consumer
    positions: the services create both again, market-data rebuilds from its own copy of the events (ADR-032), and the
    outboxes keep rows for as long as the streams keep messages (30 days by default), but a consumer without its own
    inbox history may see events again (every consumer deduplicates by event id). There is no backup of the claim; add
    one only if the demo needs it.
-5. **No TLS inside the cluster.** Fine for traffic that never leaves the cluster network; revisit together with the
+4. **No TLS inside the cluster.** Fine for traffic that never leaves the cluster network; revisit together with the
    users in follow-up 1.
-6. **A high-availability demo** (two nodes for one day) would need a three-server NATS cluster with replicated streams
+5. **A high-availability demo** (two nodes for one day) would need a three-server NATS cluster with replicated streams
    (`replicas: 3` in the services' stream settings, a code change) and the PodDisruptionBudget back. Not needed now.
