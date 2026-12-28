@@ -3,7 +3,7 @@ name: broker
 type: application
 description: Chance message broker. The official NATS chart (JetStream on file storage) as a pinned dependency, plus a NetworkPolicy for the connecting services and a helm test smoke test.
 # Raise on every change to the chart. appVersion tracks the NATS server version of the dependency.
-version: 0.1.0
+version: 0.1.1
 appVersion: "2.15.2"
 dependencies:
   # Official nats-io chart. An exact version, never a range: the archive is vendored in charts/ and Chart.lock holds

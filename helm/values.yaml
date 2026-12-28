@@ -1,5 +1,4 @@
-# Default values; they double as the prod sizing (values-dev.yaml shrinks them, values-prod.yaml only adds the
-# NetworkPolicy). The broker builds no image, so the pipeline passes none.
+# Default values; they double as the prod sizing (values-prod.yaml only adds the NetworkPolicy). The broker builds no image, so the pipeline passes none.
 #
 # Keys under "nats" belong to the vendored NATS chart (list them with `helm show values helm/charts/nats-2.15.2.tgz`);
 # only settings that deviate from its defaults appear, each with the reason. Everything else is this chart's own.
@@ -8,8 +7,8 @@
 smokeTest:
   image: docker.io/natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
 
-# Ingress rules for the NATS Pods: client port for the listed services only, monitoring port for monitorNamespaces,
-# metrics port for the namespace of Prometheus.
+# Rules for the NATS Pods: client port for the listed services only, monitoring port for monitorNamespaces,
+# metrics port for the namespace of Prometheus, and no connection out of the Pod.
 # Does nothing without a network policy engine in the cluster. Disabled by default, enabled by values-prod.yaml.
 networkPolicy:
   enabled: false
@@ -31,7 +30,7 @@ nats:
       repository: nats
       tag: 2.15.2-alpine
       digest: sha256:afae2fdbe2e326c65e1246cb83b9d05d319188734f3bd577ac8072daae78a10f
-    # Measured: about 5 MiB idle, 42-48 MiB holding 80 000 messages (README, "Storage and memory"). The limit is a
+    # Measured in the cluster: 41 MiB, at most 58 in 60 hours (README, "Storage and memory"). The limit is a
     # ceiling; GOMEMLIMIT sits under it so the Go runtime returns memory before the kernel OOM-kills the container.
     resources:
       requests: {cpu: 50m, memory: 96Mi}
@@ -75,7 +74,7 @@ nats:
         enabled: true
         dir: /data
         # Half of the claim: at the cap publishes fail loudly and the services' outboxes retain the events, whereas
-        # a full volume would take the server down.
+        # a full volume would take the server down. The streams reserve 896 MiB of it (README, "Storage and memory").
         maxSize: 1Gi
         pvc:
           enabled: true
@@ -83,6 +82,10 @@ nats:
           # no storageClassName: the cluster default applies (AKS: managed-csi)
       # No stream uses memory storage; the cap stops the server from reserving more.
       memoryStore: {enabled: true, maxSize: 64Mi}
+      # On the disk before the publisher gets its acknowledgement. The default confirms at once and syncs every two
+      # minutes: a machine that dies loses events that the outboxes already count as published, and with one server
+      # there is no second copy.
+      merge: {sync_interval: always}
 
     # Serves /healthz, /varz and /jsz on 8222 for the probes; reachable inside the cluster only.
     monitor: {enabled: true, port: 8222}

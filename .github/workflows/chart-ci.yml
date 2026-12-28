@@ -104,6 +104,8 @@ jobs:
 
             # JetStream on file storage, backed by a claim, single replica
             expect '"store_dir": "/data"' "JetStream file storage is not configured"
+            expect '"sync_interval": "always"' "the broker confirms events before they are on the disk"
+            expect '"max_file_store": 1Gi' "the store is not the 1 GiB the sizes of the streams are made for"
             expect 'kind: StatefulSet' "no StatefulSet"
             expect 'volumeClaimTemplates:' "the streams have no PersistentVolumeClaim"
             expect '^  replicas: 1$' "the StatefulSet is not one replica"
@@ -127,4 +129,5 @@ jobs:
           expect 'metadata\.name: monitoring$' "the metrics port is not limited to the namespace of Prometheus"
           expect '^ +port: 8222$' "KEDA cannot reach the monitoring port"
           expect '^ +- kube-system$' "the monitoring port does not admit kube-system"
+          expect '^  egress: \[\]$' "the broker may connect to other Pods"
           forbid 'podSelector: \{\}' "a port is open to every Pod of the namespace"
