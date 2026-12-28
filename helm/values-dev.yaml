@@ -1,8 +1,4 @@
-# Local cluster: smaller claim and store.
-nats:
-  config:
-    jetstream:
-      fileStore:
-        pvc:
-          size: 1Gi
-        maxSize: 512Mi
+# Local cluster: the defaults of values.yaml, without the NetworkPolicy. The store is not smaller here, because the
+# services' streams reserve their sizes and 896 MiB have to fit (README, "Storage and memory").
+networkPolicy:
+  enabled: false

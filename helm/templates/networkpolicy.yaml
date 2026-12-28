@@ -1,5 +1,6 @@
 {{- /*
-  Ingress only (the server dials nothing out). Three rules:
+  Nothing goes out: the server dials nobody, the exporter reads the server over the loopback of the shared Pod, and
+  neither asks DNS. Answers to admitted connections pass. Three rules for what comes in:
     monitoring port  any Pod in networkPolicy.monitorNamespaces (KEDA); the probes come from the node and need no rule
     client port      the services in networkPolicy.clientApps, matched on their Pods' app.kubernetes.io/name label,
                      plus this release's smoke-test Pod
@@ -17,6 +18,8 @@ metadata:
 spec:
   policyTypes:
     - Ingress
+    - Egress
+  egress: []
   podSelector:
     matchLabels: {{- include "broker.natsSelectorLabels" . | nindent 6 }}
   ingress:
