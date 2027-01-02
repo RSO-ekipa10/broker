@@ -33,9 +33,10 @@ concurrency:
 
 jobs:
   chart-rules:
-    # Reusable chart-ci.yml, whose job id is "test": the check is named "chart-rules / test". Not run by a manual
-    # run, which only releases a commit main has already checked.
-    if: github.event_name != 'workflow_dispatch'
+    # Reusable chart-ci.yml, whose job id is "test": the check is named "chart-rules / test". Skipped by a manual run on
+    # main, which only releases a commit main has already checked. On a branch it has to run: GitHub takes a skipped
+    # required check for a passed one.
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     permissions: {contents: read}
     uses: ./.github/workflows/chart-ci.yml
 
