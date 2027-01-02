@@ -33,9 +33,10 @@ concurrency:
 
 jobs:
   chart-rules:
-    # Reusable chart-ci.yml, whose job id is "test": the check is named "chart-rules / test". Not run by a manual
-    # run, which only releases a commit main has already checked.
-    if: github.event_name != 'workflow_dispatch'
+    # Reusable chart-ci.yml, whose job id is "test": the check is named "chart-rules / test". Skipped by a manual run on
+    # main, which only releases a commit main has already checked. On a branch it has to run: GitHub takes a skipped
+    # required check for a passed one.
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     permissions: {contents: read}
     uses: ./.github/workflows/chart-ci.yml
 
@@ -49,8 +50,8 @@ jobs:
     permissions:
       contents: read
       id-token: write # not used here, but GitHub refuses the call without it: another job of the shared workflow asks
-    # The commit of a release tag, not @main: this workflow is handed the key that releases.
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@8c414eeda0a36c58d34b67a104511c76c5ee4a15 # v1.9.3
+    # The commit of a release tag, moved by hand, not @main: this workflow is handed the key that releases.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@f833bcf4706b6845801a10ab1cff415a00c01466 # v1.9.5
     with:
       build-image: false
       release: true # into the repository deployments, from where Argo CD takes it
